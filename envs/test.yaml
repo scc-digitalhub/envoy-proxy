@@ -1,0 +1,72 @@
+# Values for the test suite (test/): rendered by `make check`. Not for deployment.
+# Rendered by: make render (gomplate, this file is the root context).
+
+proxy_endpoint: proxy.test
+local_domain: test-ns
+
+# Scheme of the public proxy URL, used for the /auth redirect.
+public_scheme: https
+
+# Extra upstream hosts allowed besides s-<name> services: exact names, reachable
+# bare or as <name>.<local_domain>. Empty by default.
+whitelisted_hosts: [kubeai]
+
+# Envoy listener port (also the container and Service port).
+listen_port: 8080
+
+# Health endpoint for Kubernetes probes: Envoy's standard health_check filter on its own listener.
+health:
+  port: 8081
+  path: /ready
+
+# Where the Envoy config (envoy.yaml, dh_pre.lua) is mounted in the container.
+config_dir: /etc/envoy
+
+cors:
+  exact_origins:
+  - http://console.test
+  prefix_origins:
+  - "http://localhost:"
+
+jwt:
+  issuer: http://fake-core:8080
+  audience: test-platform
+  jwks_path: /auth/jwks
+
+core:
+  host: fake-core
+  port: 8080
+
+buffer:
+  max_request_bytes: 131072
+
+# Upstream response timeout for proxied routes (Envoy route timeout; 0s disables).
+route_timeout: 15s
+
+# Per-request debug logs in the Lua filters.
+debug: false
+
+# Test-only hooks (x-dh-test-panic forces a Lua error). NEVER enable outside test.
+test_hooks: true
+
+# Kubernetes manifests (k8s/proxy/*.yaml.tmpl -> build/test/).
+k8s:
+  name: platform-proxy          # Deployment/Service/HTTPRoute name, app label, ConfigMap prefix
+  namespace: test-ns
+  replicas: 1
+  max_unavailable: 1           # PodDisruptionBudget
+  drain_seconds: 30             # preStop delay so gateways stop sending traffic before shutdown
+  termination_grace_seconds: 45 # must be > drain_seconds
+  expose: ingress
+  ingress:
+    class_name: test-class
+    tls_secret: test-tls
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi

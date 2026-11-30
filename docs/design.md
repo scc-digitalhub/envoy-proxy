@@ -1,0 +1,133 @@
+# Design
+
+## Purpose
+
+DigitalHub runs user workloads (model servers, notebooks such as JupyterLab or
+marimo, apps, databases) as Kubernetes Services in the platform namespace.
+Core names them `s-<taskkind>-<runId>` for default services, and
+`s-<project>-<function>-<svc>` for named ones. These services are not exposed
+individually.
+
+The proxy gives users access to them:
+
+- **through one public endpoint** (`<proxy_endpoint>`, with its wildcard `*.<proxy_endpoint>`);
+- **authenticated** with the user's DigitalHub core token;
+- **routed** to the right service and port;
+- **without leaking credentials**: the token and the login cookie are removed before a request reaches a workload. Workloads receive the user name instead.
+
+The proxy deliberately knows nothing about projects, runs or sharing. It
+checks that the caller has a valid core token and that the target looks like a
+DigitalHub service. Per-user authorization ("may this user reach this run?")
+is not implemented yet (see [Not yet](#not-yet)).
+
+## Use cases
+
+| Use case | Client | How it reaches the proxy |
+|---|---|---|
+| Open a service in the browser, embedded in the console | Console (`embed`) | The console first calls `POST /auth` (`authorize`), which sets the login cookie. The iframe then loads `https://<svc>--<port>.<proxy_endpoint>/…`, and the cookie authenticates it. |
+| Open a service in a new tab | Console (`openNew`), `dhcli proxy` | A form `POST /auth` with the token and the service URL. The proxy sets the cookie and redirects (303) the browser to the service subdomain. |
+| Call a service API from the console | Console HTTP client | `fetch` to `<proxy_endpoint>` with `X-Proxy-Host: <svc>:<port>` and `Authorization: Bearer <token>`. |
+| Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxy_endpoint>` with `X-Proxy-Host` and the bearer token. |
+| WebSockets (notebook kernels, terminals, live apps) | Browser, through any of the above | Upgraded on the same routes. |
+| In-cluster style names | Any HTTP client | `Host: <svc>.<local_domain>[:port]` ("native" mode), when the front end routes those hostnames. |
+| Local / self-contained platform | Developers on kind or minikube | The same deployment, with `public_scheme: http` and the port in `proxy_endpoint`. Works without TLS or an ingress controller. |
+
+## Architecture
+
+```
+ browser / console / dhcli
+          │  HTTPS
+          ▼
+ front end (Ingress controller, Gateway, or your own)   terminates TLS for
+          │  HTTP                                        <proxy_endpoint> and *.<proxy_endpoint>
+          ▼
+ ┌──────────────────────── platform-proxy (Envoy) ─────────────────────────┐
+ │ buffer → dh_pre (Lua) → cors → jwt_authn → dynamic_forward_proxy        │
+ │        → dh_post (Lua) → router                                         │
+ │                   │ JWKS                                                │
+ └───────────────────┼─────────────────────────────────────────┼───────────┘
+                     ▼                                          ▼ HTTP / WebSocket
+              DigitalHub core                          s-<name>[.<local_domain>]:<port>
+```
+
+- **Envoy**, statically configured, runs in the same namespace as the workloads, so their Service names resolve directly.
+- **`dh_pre`** (Lua) decides where a request goes: which routing mode, which target, whether the target is allowed. It also implements the `/auth` login endpoint.
+- **`jwt_authn`** (Envoy built-in) validates the core token against core's JWKS.
+- **`dynamic_forward_proxy`** (Envoy built-in) resolves the target through cluster DNS and connects to it.
+- **`dh_post`** (Lua) removes credentials and internal headers just before the request leaves, and sets `x-dh-user`.
+- **`cors`** (Envoy built-in) answers CORS preflights for the console.
+
+Everything is rendered from templates and one values file per environment:
+the Envoy config, both Lua filters and the Kubernetes manifests (see
+[implementation.md](implementation.md)).
+
+## Main concepts
+
+### Routing modes
+
+A request names its target in one of four ways, tried in this order:
+
+| Mode | Request | Upstream |
+|---|---|---|
+| Full URL | `X-Proxy-URL: http://<svc>[:port]/path` | `<svc>[:port]`, with the path from the URL |
+| Explicit host | `X-Proxy-Host: <svc>[:port]` (+ optional `X-Proxy-Port`) | `<svc>[:port]` |
+| Subdomain | `Host: <svc>[--<port>].<proxy_endpoint>` | `<svc>[:port]` |
+| Native | `Host: <svc>[.<local_domain>][:port]` | as given |
+
+Whatever the mode, the target must pass the **host filter**: a DigitalHub
+service name `s-<name>` (optionally `.<local_domain>`), or an entry of the
+configurable `whitelisted_hosts`. See
+[request-processing.md](request-processing.md#host-filter).
+
+### Login: `/auth` and the `auth` cookie
+
+Browsers can't add an `Authorization` header to iframe or page loads. So the
+proxy turns the token into a cookie once:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (console)
+    participant P as Proxy /auth
+    participant S as Proxy, service subdomain
+    participant W as Workload
+    B->>P: POST /auth (token + target), Origin: console
+    P-->>B: 303 Location: https://<svc>--<port>.<proxy_endpoint>/<path><br/>Set-Cookie: auth=<token>; Domain=.<proxy_endpoint>
+    B->>S: GET https://<svc>--<port>.<proxy_endpoint>/<path> (Cookie: auth=…)
+    S->>S: cookie → Authorization, token validated, cookie and token removed
+    S->>W: GET /<path> (x-dh-user: <user>)
+```
+
+The cookie is scoped to `.<proxy_endpoint>`, so one login covers every service
+subdomain. It is `HttpOnly`, and:
+
+- with `public_scheme: https`: `Secure; SameSite=None`, which works for the console on another site;
+- with `public_scheme: http` (local setups): `SameSite=Lax`, so the console must be on the same site.
+
+### What workloads see
+
+A request reaching a workload has:
+
+- **removed:** `Authorization`, the `auth` cookie pair (other cookies are untouched), the proxy control headers (`x-proxy-*`) and the proxy's internal headers;
+- **added:** `x-dh-user`, the authenticated user name;
+- **rewritten:** `Host` / `:authority` set to the upstream (`<svc>[:port]`), and the method if the client asked for an override (`X-Proxy-Method`).
+
+The exact list of headers the proxy handles lives in one file,
+`envoy/headers.yaml`. Every other header passes through untouched.
+
+### Fail closed
+
+Any error in the proxy's own logic (a Lua error, a malformed request, a
+missing identity field) produces `500 proxy error`, never a request forwarded
+without its checks.
+
+## Not yet
+
+The proxy currently authenticates users but does not authorize them per
+service: any user with a valid core token can reach any DigitalHub service in
+the namespace. The planned evolution, in order:
+
+1. **Raw TCP over WebSocket** (SSH, databases): a tunnel gateway behind the proxy, under the same security model.
+2. **Per-user authorization decided by core:** the proxy asks core, with the user's token, whether the user may reach the target, and caches the answer.
+3. **Proxy-only tokens:** core exchanges the user's token (RFC 8693) for a short-lived token valid only at the proxy. The login cookie then no longer holds a full core token.
+
+These are design directions, not commitments in this repository.

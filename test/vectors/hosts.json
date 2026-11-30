@@ -1,0 +1,42 @@
+{
+  "_comment": [
+    "Host filter vectors for the Lua tests (test/lua).",
+    "Rule: <base>[.<local_domain>][:<port>], base = s-<name> (lowercase DNS label, max 63, no trailing '-')",
+    "or an exact whitelisted_hosts entry (checked after the suffix)."
+  ],
+  "config": {
+    "local_domain": "test-ns",
+    "whitelisted_hosts": ["kubeai"]
+  },
+  "vectors": [
+    {"host": "s-echo-http", "allowed": true},
+    {"host": "s-echo-http:8080", "allowed": true},
+    {"host": "s-echo-http.test-ns", "allowed": true},
+    {"host": "s-echo-http.test-ns:8080", "allowed": true},
+    {"host": "s-pythonserve-0123456789abcdef0123456789abcdef", "allowed": true, "note": "core default name s-<taskkind>-<runId>"},
+    {"host": "s-a-b-c", "allowed": true},
+
+    {"host": "s-a-b-c-d", "allowed": true, "note": "4 segments"},
+    {"host": "s-myproj-my-fn-svc", "allowed": true, "note": "core named service s-<project>-<function>-<svc>"},
+    {"host": "s-raycluster", "allowed": true, "note": "Ray s-<name>"},
+
+    {"host": "kubeai", "allowed": true, "note": "whitelisted"},
+    {"host": "kubeai.test-ns:8080", "allowed": true},
+    {"host": "kubeai-x", "allowed": false, "note": "exact name only"},
+    {"host": "trino:8080", "allowed": false, "note": "not whitelisted"},
+    {"host": "kubeai.evil.test", "allowed": false},
+    {"host": "trino.other-ns", "allowed": false},
+    {"host": "s-trailing-", "allowed": false},
+
+    {"host": "s-echo-http.other-ns", "allowed": false},
+    {"host": "s-echo-http.test-ns.evil", "allowed": false},
+    {"host": "s-echo-http.test-ns.svc.cluster.local", "allowed": false},
+    {"host": "S-ECHO-HTTP", "allowed": false},
+    {"host": "s-echo_http-x", "allowed": false},
+    {"host": "forbidden", "allowed": false},
+    {"host": "example.com", "allowed": false},
+    {"host": "proxy.test", "allowed": false},
+    {"host": "", "allowed": false},
+    {"host": ":8080", "allowed": false}
+  ]
+}

@@ -1,0 +1,13 @@
+build/
+
+# Environment files are personal (copied from envs/template.yaml); only the
+# template and the test env live in the repo.
+envs/*
+!envs/template.yaml
+!envs/test.yaml
+
+
+# Editor and OS files.
+.vscode/
+.idea/
+.DS_Store

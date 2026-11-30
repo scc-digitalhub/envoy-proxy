@@ -1,0 +1,217 @@
+{{- /*
+  Envoy static config for the DigitalHub proxy.
+  Rendered by gomplate (make render) with envs/<env>.yaml as the root context.
+  Never hardcode an environment value here: add it to envs/<env>.yaml.
+*/ -}}
+{{- $proxy_host := regexp.Replace ":[0-9]+$" "" .proxy_endpoint }}
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+
+static_resources:
+  listeners:
+  - name: listener_0
+    address:
+      socket_address: { address: 0.0.0.0, port_value: {{ .listen_port }} }
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: ingress_http
+          common_http_protocol_options:
+            idle_timeout: 60s
+          access_log:
+          - name: envoy.access_loggers.stdout
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+              log_format:
+                text_format_source:
+                  inline_string: |
+                    [%START_TIME%] %REQ(:METHOD)% %REQ(:PATH)%
+                    host=%REQ(:AUTHORITY)%
+                    user=%REQ(X-DH-USER)%
+                    upstream_cluster=%UPSTREAM_CLUSTER%
+                    upstream_host=%UPSTREAM_HOST%
+                    response=%RESPONSE_CODE%
+                    flags=%RESPONSE_FLAGS%
+                    failure=%UPSTREAM_TRANSPORT_FAILURE_REASON%
+          route_config:
+            name: local_route
+            virtual_hosts:
+            # The proxy host: /auth (exact path, the only buffered route), then the default route.
+            - name: proxy_endpoint
+              domains: [{{ $proxy_host | strings.Quote }}, {{ printf "%s:*" $proxy_host | strings.Quote }}]
+              routes:
+              - match: { path: "/auth" }
+                route:
+                  cluster: dynamic_forward_proxy_cluster
+                  timeout: {{ .route_timeout }}
+                typed_per_filter_config:
+                  envoy.filters.http.buffer:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                    buffer:
+                      max_request_bytes: {{ .buffer.max_request_bytes }}
+                  envoy.filters.http.cors:{{ template "cors_policy" . }}
+              {{- template "default_route" . }}
+            # Workload subdomains and native forward-proxy hosts. No CONNECT route.
+            - name: workloads
+              domains: ["*"]
+              routes:
+              {{- template "default_route" . }}
+
+          http_filters:
+          - name: envoy.filters.http.buffer
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+              max_request_bytes: {{ .buffer.max_request_bytes }}
+          - name: envoy.filters.http.lua
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+              default_source_code:
+                filename: {{ printf "%s/dh_pre.lua" .config_dir | strings.Quote }}
+          - name: envoy.filters.http.cors
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+          - name: envoy.filters.http.jwt_authn
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+              providers:
+                dhcore:
+                  issuer: {{ .jwt.issuer | strings.Quote }}
+                  audiences: [{{ .jwt.audience | strings.Quote }}]
+                  remote_jwks:
+                    http_uri:
+                      uri: {{ printf "http://%s:%v%s" .core.host .core.port .jwt.jwks_path | strings.Quote }}
+                      cluster: dhcore
+                      timeout: 5s
+                    cache_duration:
+                      seconds: 300
+                  payload_in_metadata: "jwt_payload"
+              rules:
+              # CORS preflights only: answered by the cors filter, never forwarded.
+              # Any other OPTIONS needs a token.
+              - match:
+                  prefix: "/"
+                  headers:
+                  - name: ":method"
+                    string_match:
+                      exact: "OPTIONS"
+                  - name: "origin"
+                    present_match: true
+                  - name: "access-control-request-method"
+                    present_match: true
+              - match:
+                  path: "/auth"
+                  headers:
+                  - name: ":authority"
+                    string_match:
+                      safe_regex:
+                        regex: {{ printf "^%s(:[0-9]+)?$" (regexp.QuoteMeta $proxy_host) | strings.Quote }}
+              - match:
+                  connect_matcher: {}
+                requires:
+                  provider_name: "dhcore"
+              - match:
+                  prefix: "/"
+                requires:
+                  provider_name: "dhcore"
+          - name: envoy.filters.http.dynamic_forward_proxy
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+              dns_cache_config:
+                name: dynamic_forward_proxy_cache_config
+                dns_lookup_family: V4_ONLY
+          # Strips credentials/internal headers and sets x-dh-user, right before upstream.
+          - name: dh-post
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+              default_source_code:
+                filename: {{ printf "%s/dh_post.lua" .config_dir | strings.Quote }}
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  # Health endpoint for Kubernetes probes (standard health_check filter; admin stays on localhost).
+  - name: health
+    address:
+      socket_address: { address: 0.0.0.0, port_value: {{ .health.port }} }
+    filter_chains:
+    - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: health
+          route_config:
+            name: health
+            virtual_hosts:
+            - name: health
+              domains: ["*"]
+              routes:
+              - match: { prefix: "/" }
+                direct_response: { status: 404 }
+          http_filters:
+          - name: envoy.filters.http.health_check
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.health_check.v3.HealthCheck
+              pass_through_mode: false
+              headers:
+              - name: ":path"
+                string_match: { exact: {{ .health.path | strings.Quote }} }
+          - name: envoy.filters.http.router
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+  - name: dhcore
+    connect_timeout: 5s
+    type: LOGICAL_DNS
+    load_assignment:
+      cluster_name: dhcore
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address:
+                address: {{ .core.host | strings.Quote }}
+                port_value: {{ .core.port }}
+  - name: dynamic_forward_proxy_cluster
+    lb_policy: CLUSTER_PROVIDED
+    connect_timeout: 5s
+    cluster_type:
+      name: envoy.clusters.dynamic_forward_proxy
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
+        dns_cache_config:
+          name: dynamic_forward_proxy_cache_config
+          dns_lookup_family: V4_ONLY
+{{- /* Default route, shared by both virtual hosts. */}}
+{{- define "default_route" }}
+              - match: { prefix: "/" }
+                route:
+                  cluster: dynamic_forward_proxy_cluster
+                  timeout: {{ .route_timeout }}
+                  upgrade_configs:
+                  - upgrade_type: websocket
+                typed_per_filter_config:
+                  envoy.filters.http.buffer:
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                    disabled: true
+                  envoy.filters.http.cors:{{ template "cors_policy" . }}
+{{- end }}
+{{- /* CORS policy shared by every route (single definition). */}}
+{{- define "cors_policy" }}
+                    "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
+                    allow_origin_string_match:
+{{- range .cors.prefix_origins }}
+                    - prefix: {{ . | strings.Quote }}
+{{- end }}
+{{- range .cors.exact_origins }}
+                    - exact: {{ . | strings.Quote }}
+{{- end }}
+                    allow_methods: "GET, PUT, DELETE, POST, PATCH, OPTIONS, HEAD"
+                    allow_headers: "*"
+                    expose_headers: "*"
+                    max_age: "1728000s"
+                    allow_credentials: true
+                    # Every CORS preflight terminates here, allowed origin or not (never forwarded).
+                    forward_not_matching_preflights: false
+{{- end }}
