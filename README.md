@@ -37,7 +37,7 @@ then install the chart, or render it and ship the manifests.
 |---|---|
 | Kubernetes ≥ 1.30 | The Deployment uses the native `preStop.sleep` action. |
 | Namespace | The release namespace (`helm -n`, or `kubectl apply -n`) must exist. It is normally the namespace where DigitalHub runs workloads, `localDomain`: the proxy resolves services as `s-<name>` and `s-<name>.<localDomain>` through cluster DNS. |
-| Exposure (`k8s.expose`) | One of:<ul><li>`ingress`: an Ingress controller with class `k8s.ingress.className` (e.g. ingress-nginx);</li><li>`gateway`: an existing Gateway API `Gateway` (`k8s.gateway`; in DigitalHub dev, Envoy Gateway `atlas-gateway`);</li><li>`none`: only the Service is created, and you expose it yourself.</li></ul>Whatever sits in front must terminate TLS for `<proxyEndpoint>` **and** `*.<proxyEndpoint>` (wildcard DNS record and certificate) and pass WebSocket upgrades. The proxy listens on plain HTTP behind it. |
+| Exposure (`k8s.expose`) | One of:<ul><li>`ingress`: an Ingress controller with class `k8s.ingress.className` (e.g. ingress-nginx);</li><li>`gateway`: an existing Gateway API `Gateway` (`k8s.gateway`; in DigitalHub dev, Envoy Gateway `atlas-gateway`);</li><li>`none`: only the Service is created, and you expose it yourself.</li></ul>Whatever sits in front must terminate TLS for `<proxyEndpoint>` **and** `*.<proxyEndpoint>` (wildcard DNS record and certificate), pass WebSocket upgrades, not buffer responses, and keep its timeouts at least as long as the proxy's (`timeouts`; see [WebSockets and streaming](#websockets-and-streaming)). The proxy listens on plain HTTP behind it. |
 | DigitalHub core | Reachable in-cluster at `core.host:core.port`, serving its JWKS at `jwt.jwksPath`. `jwt.issuer` must equal core's `DH_ENDPOINT`, and `jwt.audience` core's `DH_NAME`. |
 | Container image | `envoyproxy/envoy`, pinned by digest in `image` ([chart/values.yaml](chart/values.yaml); Docker Hub, or a mirror if you override it, still pinned by digest). |
 | Clients | Console: `REACT_APP_DHCORE_PROXY=https://<proxyEndpoint>`, and its origin listed in `cors.exactOrigins`. Core: `DHCORE_PROXY` set to the same URL (core hands it to `dhcli` as `dhcore_proxy`). |
@@ -90,11 +90,12 @@ config.
 | `publicScheme` | `https`, or `http` for local setups without TLS. Sets the `/auth` redirect and the cookie attributes: `https` → `Secure; SameSite=None`; `http` → `SameSite=Lax`, so the console and the proxy must then share a site (e.g. `console.localtest.me` and `*.proxy.localtest.me`). | `https` |
 | `cors.prefixOrigins` | Origin prefixes followed by a port. Keep `"http://localhost:"` if users run `dhcli proxy` (its login page runs on localhost) or a local console. May be `[]`. | `["http://localhost:"]` |
 | `whitelistedHosts` | Extra upstream hosts besides `s-<name>` services: exact names, reachable bare or as `<name>.<localDomain>`. May be `[]`. | `[]` |
-| `routeTimeout` | Upstream response timeout for proxied requests (`0s` disables). | `15s` |
+| `timeouts.request` | Total time for a response, from the end of the request (`0s`: no limit). Applies to streamed responses too: a non-zero value cuts longer streams. | `0s` |
+| `timeouts.idle` | A request, stream or WebSocket with no data in either direction for this long is closed. Raise it for WebSockets that stay quiet without pings. | `300s` |
 | `k8s.replicas` | Number of proxy pods (2+ recommended). | `2` |
 | `k8s.resources` | CPU/memory requests and limits per pod (a standard `resources` block). | requests 250m / 128Mi, limits 1000m / 512Mi |
 | `k8s.ingress.tlsSecret` | With `expose: ingress`: Secret with a certificate for `<proxyEndpoint>` and `*.<proxyEndpoint>`; `""` if TLS is terminated in front of the ingress controller. | `""` |
-| `k8s.ingress.annotations` | With `expose: ingress`: passed through as-is. For ingress-nginx, raise `nginx.ingress.kubernetes.io/proxy-read-timeout` and `proxy-send-timeout` (default 60s) for long-lived WebSockets. | `{}` |
+| `k8s.ingress.annotations` | With `expose: ingress`: passed through as-is. For ingress-nginx, raise `nginx.ingress.kubernetes.io/proxy-read-timeout` and `proxy-send-timeout` (default 60s) to at least `timeouts.idle`, for WebSockets and streams. | `{}` |
 | `debug` | Per-request debug logs from the Lua filters. | `false` |
 
 **Keep as is** unless you know why:
@@ -110,6 +111,20 @@ config.
 | `k8s.name` | Name of the Deployment, Service, PDB, Ingress/HTTPRoute, and prefix of the ConfigMap. | `platform-proxy` |
 | `k8s.maxUnavailable` | PodDisruptionBudget. | `1` |
 | `k8s.drainSeconds`, `k8s.terminationGraceSeconds` | Shutdown: keep serving while the pod leaves the load balancers; grace must be greater than drain. | `30`, `45` |
+
+## WebSockets and streaming
+
+Workloads can use WebSockets (notebook kernels, terminals, live apps) and
+streamed responses (Server-Sent Events, chunked responses, LLM completion
+APIs with `stream: true`) through every routing mode.
+
+- **No buffering.** Responses go to the client as the workload writes them.
+- **No total limit by default.** A response or WebSocket lasts as long as data keeps flowing (`timeouts.request: 0s`).
+- **Idle limit.** A stream with no data in either direction for `timeouts.idle` (300s) is closed. Applications that ping (JupyterLab, marimo) or stream steadily are unaffected.
+- **The front end must not be shorter.**
+  - With `expose: gateway`, the HTTPRoute carries `timeouts.request` (Gateway API v1.2 or later). The Gateway's own idle timeouts are part of its configuration, outside this chart.
+  - With `expose: ingress`, set the controller's timeouts with `k8s.ingress.annotations` (for ingress-nginx, `proxy-read-timeout` and `proxy-send-timeout`).
+- **gRPC** is not supported: it needs HTTP/2 from the front end to the proxy, which is configured outside this chart.
 
 ## Deploy
 

@@ -4,7 +4,7 @@
   "description": "Values of the DigitalHub proxy chart. See values.yaml for the meaning and default of each value.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["proxyEndpoint", "publicScheme", "cors", "localDomain", "whitelistedHosts", "routeTimeout", "jwt", "core", "k8s", "image", "listenPort", "health", "configDir", "buffer", "debug"],
+  "required": ["proxyEndpoint", "publicScheme", "cors", "localDomain", "whitelistedHosts", "timeouts", "jwt", "core", "k8s", "image", "listenPort", "health", "configDir", "buffer", "debug"],
   "definitions": {
     "dnsName": {
       "type": "string",
@@ -17,7 +17,12 @@
       "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
     },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-    "absPath": { "type": "string", "pattern": "^/[^\\s\"]*$" }
+    "absPath": { "type": "string", "pattern": "^/[^\\s\"]*$" },
+    "seconds": {
+      "description": "Whole seconds, e.g. 300s; 0s disables. Valid for both Envoy and Gateway API.",
+      "type": "string",
+      "pattern": "^[0-9]{1,5}s$"
+    }
   },
   "properties": {
     "proxyEndpoint": {
@@ -44,7 +49,15 @@
     },
     "localDomain": { "$ref": "#/definitions/dnsName" },
     "whitelistedHosts": { "type": "array", "items": { "$ref": "#/definitions/dnsName" } },
-    "routeTimeout": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?s$" },
+    "timeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "idle"],
+      "properties": {
+        "request": { "$ref": "#/definitions/seconds" },
+        "idle": { "$ref": "#/definitions/seconds" }
+      }
+    },
     "jwt": {
       "type": "object",
       "additionalProperties": false,

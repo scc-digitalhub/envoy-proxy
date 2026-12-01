@@ -37,6 +37,12 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - The `/auth` response is produced by Lua *before* the `cors` filter, so the filter never sees it. `dh_pre` adds the CORS headers itself, from the same origin lists.
 - Moving `cors` before Lua would remove that duplication. It was rejected because it can't be verified without a running test harness, and getting it wrong breaks the console login.
 
+**Timeouts for streams and WebSockets.**
+- Envoy's route `timeout` counts from the end of the request to the end of the response. Its 15s default cut long streamed responses (SSE, LLM completions); WebSockets escaped it only because an upgraded request never ends.
+- The default route therefore has no total timeout by default (`timeouts.request: 0s`) and closes a stream only when it is idle (`timeouts.idle`, 300s), so plain requests, streams and WebSockets share one rule: they live as long as data flows.
+- Both are set per route, not globally. The HTTPRoute carries the same request timeout, so the Gateway doesn't cut streams earlier.
+- gRPC was left out: it needs HTTP/2 from the front end to the proxy, which is configured outside this chart.
+
 **Health and lifecycle.**
 - A separate listener with Envoy's standard `health_check` filter. Nothing custom, and the admin interface stays on localhost.
 - A native `preStop` sleep (`k8s.drainSeconds`, 30s) keeps the pod serving while it is removed from the load balancers. No `sleep` binary is needed in the image.
@@ -102,6 +108,7 @@ This repository is about **the proxy**, not the infrastructure under it.
   - `/auth`, including the http mode with a port;
   - CORS preflight termination;
   - the health endpoint;
-  - 401 / 403 outcomes.
+  - 401 / 403 outcomes;
+  - streaming and WebSockets through the full filter chain with a signed token: an SSE stream longer than 15s arriving event by event, WebSockets staying open while messages flow, authenticating with the cookie, and both closing after `timeouts.idle` of silence.
 
 `make check` runs everything that needs no Docker or kubectl: `helm lint`, render, `go vet`, all tests. The chart was also installed on a kind cluster: pod ready, `/auth` in http mode with a port, a config change rolling the pods.

@@ -40,8 +40,18 @@ localDomain: ""
 # or as <name>.<localDomain>. May be [].
 whitelistedHosts: []
 
-# Upstream response timeout for proxied requests (Envoy route timeout; 0s disables).
-routeTimeout: 15s
+# Timeouts of proxied requests, in seconds ("<n>s"). They apply to plain
+# requests, streamed responses (SSE, chunked, LLM completions) and WebSockets
+# alike. Whatever fronts the proxy (Gateway, Ingress) needs timeouts at least
+# as long: the HTTPRoute gets timeouts.request; for an Ingress, set them with
+# k8s.ingress.annotations.
+timeouts:
+  # Total time from the end of the request to the end of the response.
+  # 0s: no limit, so a stream lasts as long as data keeps flowing.
+  request: 0s
+  # A request, stream or WebSocket with no data in either direction for this
+  # long is closed. Raise it for WebSockets that stay quiet without pings.
+  idle: 300s
 
 # --- DigitalHub core (token validation) -------------------------------------
 

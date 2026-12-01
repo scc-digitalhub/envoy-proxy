@@ -29,12 +29,16 @@ app: {{ .Values.k8s.name }}
 {{/*
   Envoy: default route shared by both virtual hosts. Indentation matches its
   place in files/envoy.yaml.tmpl.
+  Streams (SSE, chunked responses) and WebSockets: no buffering, timeout
+  bounds the whole response (0s: none), idle_timeout closes a stream with no
+  data in either direction (overrides the connection manager's 5m default).
 */}}
 {{- define "envoy.defaultRoute" }}
               - match: { prefix: "/" }
                 route:
                   cluster: dynamic_forward_proxy_cluster
-                  timeout: {{ .Values.routeTimeout }}
+                  timeout: {{ .Values.timeouts.request }}
+                  idle_timeout: {{ .Values.timeouts.idle }}
                   upgrade_configs:
                   - upgrade_type: websocket
                 typed_per_filter_config:

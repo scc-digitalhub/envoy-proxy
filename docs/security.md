@@ -24,5 +24,4 @@ These are properties of the current design. Operators should know them.
 - **CONNECT gets no response.** A CONNECT request is never proxied, but on Envoy 1.40 the client receives no answer instead of `405`. Cosmetic.
 - **To confirm on the first deployment:**
   - `x-dh-user` reads the token payload from Envoy's `jwt_authn` metadata. That is unit-tested but not yet confirmed on a live deployment; if the location were wrong, the header would simply be missing.
-  - Long-idle WebSockets are subject to Envoy's default stream idle timeout (5 minutes). Applications that ping (JupyterLab, marimo) are unaffected.
 - **`Host` header.** The proxy sets both `:authority` and `host` to the upstream. This is by design.

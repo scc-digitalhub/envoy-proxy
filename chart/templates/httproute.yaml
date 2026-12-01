@@ -3,6 +3,8 @@
   subdomains (<svc>[--<port>].<proxyEndpoint>), and in-cluster names
   <svc>.<localDomain> (native forward-proxy mode; the host filter accepts only
   that form, so *.svc.cluster.local is not routed here).
+  timeouts.request matches the proxy's own, so the Gateway doesn't cut long
+  streamed responses earlier (Gateway API v1.2+; "0s" disables it).
 */ -}}
 {{- if eq .Values.k8s.expose "gateway" }}
 {{- $proxyHost := include "proxy.host" . }}
@@ -25,6 +27,8 @@ spec:
     - path:
         type: PathPrefix
         value: /
+    timeouts:
+      request: {{ .Values.timeouts.request | quote }}
     backendRefs:
     - name: {{ .Values.k8s.name }}
       port: {{ .Values.listenPort | int }}

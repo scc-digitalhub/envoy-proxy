@@ -20,8 +20,13 @@ Two virtual hosts on `listener_0`:
 | `workloads` | `*` | the default route |
 
 The **default route** goes to `dynamic_forward_proxy_cluster`, has WebSocket
-upgrades enabled, the `routeTimeout` upstream timeout (15s by default),
-buffering disabled, and the CORS policy. There is no CONNECT route.
+upgrades enabled, buffering disabled, and the CORS policy. There is no CONNECT
+route. Its timeouts suit streamed responses and WebSockets:
+
+- `timeout` (`timeouts.request`, default `0s`): total time from the end of the request to the end of the response; `0s` means no limit;
+- `idle_timeout` (`timeouts.idle`, default `300s`): a stream with no data in either direction for this long is closed.
+
+The `/auth` route has a fixed 15s timeout; `dh_pre` always answers it itself.
 
 `<proxy host>` is `proxyEndpoint` without its port, if it has one.
 
@@ -163,7 +168,8 @@ Any error → `500 proxy error`.
 | 403 | Target rejected by the host filter; `/auth` from a disallowed `Origin` |
 | 405 | CONNECT; `/auth` with a method other than POST |
 | 500 | Internal error in `dh_pre` or `dh_post` (fail closed): body `proxy error` |
-| 503 / 504 | Upstream unreachable / slower than `routeTimeout`; see `x-503-origin` |
+| 503 / 504 | Upstream unreachable / no complete response within `timeouts.request` (when set); see `x-503-origin` |
+| 408 | No data for `timeouts.idle` before the upstream answered. After it answered, an idle stream or WebSocket is closed instead. |
 
 ## Access log
 

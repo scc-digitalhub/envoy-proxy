@@ -43,10 +43,11 @@ static_resources:
             - name: proxy_endpoint
               domains: [{{ $proxyHost | quote }}, {{ printf "%s:*" $proxyHost | quote }}]
               routes:
+              # dh_pre always answers /auth itself; nothing is forwarded upstream.
               - match: { path: "/auth" }
                 route:
                   cluster: dynamic_forward_proxy_cluster
-                  timeout: {{ .Values.routeTimeout }}
+                  timeout: 15s
                 typed_per_filter_config:
                   envoy.filters.http.buffer:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute

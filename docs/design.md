@@ -28,7 +28,8 @@ is not implemented yet (see [Not yet](#not-yet)).
 | Open a service in a new tab | Console (`openNew`), `dhcli proxy` | A form `POST /auth` with the token and the service URL. The proxy sets the cookie and redirects (303) the browser to the service subdomain. |
 | Call a service API from the console | Console HTTP client | `fetch` to `<proxyEndpoint>` with `X-Proxy-Host: <svc>:<port>` and `Authorization: Bearer <token>`. |
 | Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxyEndpoint>` with `X-Proxy-Host` and the bearer token. |
-| WebSockets (notebook kernels, terminals, live apps) | Browser, through any of the above | Upgraded on the same routes. |
+| WebSockets (notebook kernels, terminals, live apps) | Browser, through any of the above | Upgraded on the same routes. Open as long as data flows. |
+| Streamed responses (Server-Sent Events, chunked, LLM completion APIs) | Any HTTP client | Passed through unbuffered, with no total time limit by default. |
 | In-cluster style names | Any HTTP client | `Host: <svc>.<localDomain>[:port]` ("native" mode), when the front end routes those hostnames. |
 | Local / self-contained platform | Developers on kind or minikube | The same deployment, with `publicScheme: http` and the port in `proxyEndpoint`. Works without TLS or an ingress controller. |
 
