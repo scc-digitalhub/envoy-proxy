@@ -128,7 +128,7 @@ The proxy currently authenticates users but does not authorize them per
 service: any user with a valid core token can reach any DigitalHub service in
 the namespace. The planned evolution, in order:
 
-1. **Raw TCP over WebSocket** (SSH, databases): a tunnel gateway behind the proxy, under the same security model.
+1. **Raw TCP tunnels** (SSH, databases) through the same HTTPS entry point, under the same security model. Protocol draft: [tunnel-protocol.md](tunnel-protocol.md).
 2. **Per-user authorization decided by core:** the proxy asks core, with the user's token, whether the user may reach the target, and caches the answer.
 3. **Proxy-only tokens:** core exchanges the user's token (RFC 8693) for a short-lived token valid only at the proxy. The login cookie then no longer holds a full core token.
 

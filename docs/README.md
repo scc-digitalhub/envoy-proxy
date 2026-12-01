@@ -11,6 +11,7 @@ credentials never reach that service.
 | [design.md](design.md) | What the proxy is for, the use cases, the architecture and the main concepts. Start here. |
 | [request-processing.md](request-processing.md) | Exactly what happens to a request: filter chain, routing modes, `/auth`, host filter, header handling, status codes. |
 | [implementation.md](implementation.md) | Implementation choices and why: Envoy + Lua, the Helm chart, deployment model, testing. |
+| [tunnel-protocol.md](tunnel-protocol.md) | **Draft.** The TCP tunnel protocol (`dh-tcp.v1`) clients implement: request, errors, session rules, client behaviour. |
 | [security.md](security.md) | Security model, guarantees and known limitations. To report a vulnerability, see [SECURITY.md](../SECURITY.md). |
 
 Operators: how to configure, build and deploy an environment is in the
