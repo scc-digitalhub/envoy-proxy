@@ -1,9 +1,9 @@
 build/
 
-# Environment files are personal (copied from envs/template.yaml); only the
-# template and the test env live in the repo.
+# Environment files are personal (copied from envs/example.yaml); only the
+# example and the test env live in the repo.
 envs/*
-!envs/template.yaml
+!envs/example.yaml
 !envs/test.yaml
 
 

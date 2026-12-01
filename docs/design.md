@@ -10,7 +10,7 @@ individually.
 
 The proxy gives users access to them:
 
-- **through one public endpoint** (`<proxy_endpoint>`, with its wildcard `*.<proxy_endpoint>`);
+- **through one public endpoint** (`<proxyEndpoint>`, with its wildcard `*.<proxyEndpoint>`);
 - **authenticated** with the user's DigitalHub core token;
 - **routed** to the right service and port;
 - **without leaking credentials**: the token and the login cookie are removed before a request reaches a workload. Workloads receive the user name instead.
@@ -24,13 +24,13 @@ is not implemented yet (see [Not yet](#not-yet)).
 
 | Use case | Client | How it reaches the proxy |
 |---|---|---|
-| Open a service in the browser, embedded in the console | Console (`embed`) | The console first calls `POST /auth` (`authorize`), which sets the login cookie. The iframe then loads `https://<svc>--<port>.<proxy_endpoint>/…`, and the cookie authenticates it. |
+| Open a service in the browser, embedded in the console | Console (`embed`) | The console first calls `POST /auth` (`authorize`), which sets the login cookie. The iframe then loads `https://<svc>--<port>.<proxyEndpoint>/…`, and the cookie authenticates it. |
 | Open a service in a new tab | Console (`openNew`), `dhcli proxy` | A form `POST /auth` with the token and the service URL. The proxy sets the cookie and redirects (303) the browser to the service subdomain. |
-| Call a service API from the console | Console HTTP client | `fetch` to `<proxy_endpoint>` with `X-Proxy-Host: <svc>:<port>` and `Authorization: Bearer <token>`. |
-| Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxy_endpoint>` with `X-Proxy-Host` and the bearer token. |
+| Call a service API from the console | Console HTTP client | `fetch` to `<proxyEndpoint>` with `X-Proxy-Host: <svc>:<port>` and `Authorization: Bearer <token>`. |
+| Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxyEndpoint>` with `X-Proxy-Host` and the bearer token. |
 | WebSockets (notebook kernels, terminals, live apps) | Browser, through any of the above | Upgraded on the same routes. |
-| In-cluster style names | Any HTTP client | `Host: <svc>.<local_domain>[:port]` ("native" mode), when the front end routes those hostnames. |
-| Local / self-contained platform | Developers on kind or minikube | The same deployment, with `public_scheme: http` and the port in `proxy_endpoint`. Works without TLS or an ingress controller. |
+| In-cluster style names | Any HTTP client | `Host: <svc>.<localDomain>[:port]` ("native" mode), when the front end routes those hostnames. |
+| Local / self-contained platform | Developers on kind or minikube | The same deployment, with `publicScheme: http` and the port in `proxyEndpoint`. Works without TLS or an ingress controller. |
 
 ## Architecture
 
@@ -39,7 +39,7 @@ is not implemented yet (see [Not yet](#not-yet)).
           │  HTTPS
           ▼
  front end (Ingress controller, Gateway, or your own)   terminates TLS for
-          │  HTTP                                        <proxy_endpoint> and *.<proxy_endpoint>
+          │  HTTP                                        <proxyEndpoint> and *.<proxyEndpoint>
           ▼
  ┌──────────────────────── platform-proxy (Envoy) ─────────────────────────┐
  │ buffer → dh_pre (Lua) → cors → jwt_authn → dynamic_forward_proxy        │
@@ -47,7 +47,7 @@ is not implemented yet (see [Not yet](#not-yet)).
  │                   │ JWKS                                                │
  └───────────────────┼─────────────────────────────────────────┼───────────┘
                      ▼                                          ▼ HTTP / WebSocket
-              DigitalHub core                          s-<name>[.<local_domain>]:<port>
+              DigitalHub core                          s-<name>[.<localDomain>]:<port>
 ```
 
 - **Envoy**, statically configured, runs in the same namespace as the workloads, so their Service names resolve directly.
@@ -57,9 +57,10 @@ is not implemented yet (see [Not yet](#not-yet)).
 - **`dh_post`** (Lua) removes credentials and internal headers just before the request leaves, and sets `x-dh-user`.
 - **`cors`** (Envoy built-in) answers CORS preflights for the console.
 
-Everything is rendered from templates and one values file per environment:
-the Envoy config, both Lua filters and the Kubernetes manifests (see
-[implementation.md](implementation.md)).
+The proxy ships as a Helm chart. Helm renders the Envoy config, the Lua
+filters' settings and the Kubernetes manifests from the chart's defaults and
+one values file per environment. The Lua filters themselves are plain Lua,
+deployed unchanged (see [implementation.md](implementation.md)).
 
 ## Main concepts
 
@@ -71,12 +72,12 @@ A request names its target in one of four ways, tried in this order:
 |---|---|---|
 | Full URL | `X-Proxy-URL: http://<svc>[:port]/path` | `<svc>[:port]`, with the path from the URL |
 | Explicit host | `X-Proxy-Host: <svc>[:port]` (+ optional `X-Proxy-Port`) | `<svc>[:port]` |
-| Subdomain | `Host: <svc>[--<port>].<proxy_endpoint>` | `<svc>[:port]` |
-| Native | `Host: <svc>[.<local_domain>][:port]` | as given |
+| Subdomain | `Host: <svc>[--<port>].<proxyEndpoint>` | `<svc>[:port]` |
+| Native | `Host: <svc>[.<localDomain>][:port]` | as given |
 
 Whatever the mode, the target must pass the **host filter**: a DigitalHub
-service name `s-<name>` (optionally `.<local_domain>`), or an entry of the
-configurable `whitelisted_hosts`. See
+service name `s-<name>` (optionally `.<localDomain>`), or an entry of the
+configurable `whitelistedHosts`. See
 [request-processing.md](request-processing.md#host-filter).
 
 ### Login: `/auth` and the `auth` cookie
@@ -91,17 +92,17 @@ sequenceDiagram
     participant S as Proxy, service subdomain
     participant W as Workload
     B->>P: POST /auth (token + target), Origin: console
-    P-->>B: 303 Location: https://<svc>--<port>.<proxy_endpoint>/<path><br/>Set-Cookie: auth=<token>; Domain=.<proxy_endpoint>
-    B->>S: GET https://<svc>--<port>.<proxy_endpoint>/<path> (Cookie: auth=…)
+    P-->>B: 303 Location: https://<svc>--<port>.<proxyEndpoint>/<path><br/>Set-Cookie: auth=<token>; Domain=.<proxyEndpoint>
+    B->>S: GET https://<svc>--<port>.<proxyEndpoint>/<path> (Cookie: auth=…)
     S->>S: cookie → Authorization, token validated, cookie and token removed
     S->>W: GET /<path> (x-dh-user: <user>)
 ```
 
-The cookie is scoped to `.<proxy_endpoint>`, so one login covers every service
+The cookie is scoped to `.<proxyEndpoint>`, so one login covers every service
 subdomain. It is `HttpOnly`, and:
 
-- with `public_scheme: https`: `Secure; SameSite=None`, which works for the console on another site;
-- with `public_scheme: http` (local setups): `SameSite=Lax`, so the console must be on the same site.
+- with `publicScheme: https`: `Secure; SameSite=None`, which works for the console on another site;
+- with `publicScheme: http` (local setups): `SameSite=Lax`, so the console must be on the same site.
 
 ### What workloads see
 
@@ -112,7 +113,7 @@ A request reaching a workload has:
 - **rewritten:** `Host` / `:authority` set to the upstream (`<svc>[:port]`), and the method if the client asked for an override (`X-Proxy-Method`).
 
 The exact list of headers the proxy handles lives in one file,
-`envoy/headers.yaml`. Every other header passes through untouched.
+`chart/files/dh_headers.lua`. Every other header passes through untouched.
 
 ### Fail closed
 

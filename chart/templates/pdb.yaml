@@ -1,0 +1,11 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Values.k8s.name }}
+  labels:
+    {{- include "proxy.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.k8s.maxUnavailable | int }}
+  selector:
+    matchLabels:
+      {{- include "proxy.selector" . | nindent 6 }}

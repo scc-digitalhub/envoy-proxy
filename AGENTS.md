@@ -33,7 +33,7 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 - **Never disclose a weakness in public.** This repository and its history are public, and the proxy runs in production. No description of a vulnerability, of a past or present weakness, or of how to exploit it goes into docs, code comments, test names or comments, commit messages (including the ones you suggest), pull requests or issues. Describe changes by the **behaviour** they implement. Report findings to the user only, in the conversation. External reporters follow [SECURITY.md](SECURITY.md).
 - **Fail closed.** Any error in the auth path denies: Lua errors, `dh-authz` down, core or STS down.
 - **Credentials never reach workloads.** Before upstream, strip `authorization` and the `auth` cookie pair. Leave the user's other cookies alone.
-- **Strip only the headers we handle** (described in `docs/request-processing.md`, list in `envoy/headers.yaml`). Don't add blanket header stripping, and don't forward a new internal header without adding it to the contract.
+- **Strip only the headers we handle** (described in `docs/request-processing.md`, list in `chart/files/dh_headers.lua`). Don't add blanket header stripping, and don't forward a new internal header without adding it to the contract.
 - **Never log** tokens, cookies or `authorization`. Log `sub` and the target.
 - **Proxy model only.** No feature may open a path from a workload to a user's machine, or let a user's machine bridge other hosts into workloads. No listen, bind or reverse modes in the gateway; clients bind to loopback by default.
 - Don't use `forward_payload_header`, and don't use `claim_to_headers` for the token.
@@ -43,18 +43,19 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 
 | Path | Contents |
 |---|---|
-| `envoy/` | Envoy config template, Lua filters (`dh_pre.lua`, `dh_post.lua`), `headers.yaml` |
-| `envs/` | `template.yaml` (operators copy it to `envs/<env>.yaml`; values they must set are `CHANGE_ME`) and `test.yaml` (test suite). Other env files are personal and gitignored. **A new template value goes into both files**, `CHANGE_ME` in the template if it has no sane default. Never hardcode an environment value in a template or Lua. |
-| `test/` | Tests only: Lua unit tests (`test/lua`, with an Envoy handle mock), checks on the rendered output (`test/render`), host vectors (`test/vectors`). Go unit tests of future Go packages stay next to their package. No reference or golden data. |
-| `k8s/` | Manifest **templates** only (`*.yaml.tmpl`, one dir per component). Only the proxy's own components: Deployment, Service, PDB, and the Ingress or HTTPRoute attaching it to an existing controller or gateway. No platform gateways, no NetworkPolicies, no generated output. |
-| `build/<env>/` | Generated and gitignored, flat: rendered Envoy config, Lua, manifests and a `kustomization.yaml` (namespace + ConfigMap generator). Deploy with `kubectl apply -k build/<env>`. |
+| `chart/` | The Helm chart. `values.yaml` (every value, with its default and documentation), `values.schema.json` (required values, formats, no unknown keys), `templates/` (manifests: only the proxy's own components, i.e. ConfigMap, Deployment, Service, PDB, and the Ingress or HTTPRoute attaching it to an existing controller or gateway; no platform gateways, no NetworkPolicies), `files/` (Envoy config template; Lua filters as plain Lua, `dh_pre.lua`, `dh_post.lua`, `dh_headers.lua`; and `dh_config.lua.tmpl`, the only rendered Lua: data, the filters' environment settings) |
+| `envs/` | `example.yaml` (required values only; operators copy it to `envs/<env>.yaml`) and `test.yaml` (test suite). Other env files are personal and gitignored. |
+| `test/` | Tests only: Lua unit tests (`test/lua`, with an Envoy handle mock and the tests' `dh_config.lua`), checks on the rendered output (`test/render`), host vectors (`test/vectors`). Go unit tests of future Go packages stay next to their package. No reference or golden data. |
+| `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/`. Not a renderer. |
+| `build/<env>/` | Generated and gitignored: `manifests.yaml` (`helm template`) and `config/` (the ConfigMap's files). |
 
-**If it's built, nothing in it is hardcoded.** Any value that can differ between environments (hosts, namespaces, names, ports, images, replicas, resources) goes in `envs/<env>.yaml` (the image goes in `envoy/IMAGE`) and is referenced from the template. `TestNoHardcodedEnvValues` enforces this by rendering the `test` env.
+**If it's built, nothing in it is hardcoded.** Any value that can differ between environments (hosts, names, ports, images, replicas, resources) is a value: add it to `chart/values.yaml` (with its default and a comment), to `chart/values.schema.json`, and to `envs/test.yaml` if the tests need it; to `envs/example.yaml` only if it is required. Never hardcode an environment value in a template or in Lua. `TestNoHardcodedEnvValues` enforces this by rendering the `test` env.
 
 ## 6. Working rules
 
-- Envoy: one image, pinned by digest in `envoy/IMAGE`, used by `make validate` and the Deployment. After a config change, run `make validate` when Docker is available.
+- Envoy: one image, pinned by digest in `chart/values.yaml` (`image`), used by `make validate` and the Deployment. After a config change, run `make validate` when Docker is available.
 - Lua: keep the decision logic pure (`decide(req, cfg)`), and keep Envoy calls that yield (`respond`, `body`) outside `pcall`.
+- Lua stays plain Lua: never template the filters. Environment settings go in `chart/files/dh_config.lua.tmpl` (data only), are loaded with `require` when the filter loads (never per request), and are checked in `DH.configure`. Add a new setting to the unit tests' config (`test/lua/dh_config.lua`) too.
 - **Tests: keep them few.** Don't add new or regression tests by default. Update existing tests a change breaks. If a test seems important, ask the user explicitly before adding it.
 - Go: standard layout, `go vet` clean, table-driven tests, no new dependency without saying why.
 - Keep changes scoped to the task. Note unrelated problems in your hand-over; don't fix them in passing.
@@ -62,16 +63,17 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 
 ## 7. Commands
 
-`make check` is the entry point (no Docker or kubectl). `make validate` needs Docker and `make manifests` needs kubectl; both are optional. There is no end-to-end harness (decided; see docs/implementation.md).
+`make check` is the entry point (needs Go and Helm; no Docker or kubectl). `make validate` needs Docker and is optional. There is no end-to-end harness (decided; see docs/implementation.md).
 
-**Rendering is gomplate, not custom code.** Templates use only gomplate built-ins, with `envs/<env>.yaml` as the root context. Don't add a custom renderer or template helpers. If a template needs logic, keep it in the template or in the target code (e.g. Lua), and keep it small.
+**Rendering is Helm, not custom code.** Templates use only Helm's built-in functions; shared snippets go in `chart/templates/_helpers.tpl`. Don't add a custom renderer or post-processing. If a template needs logic, keep it in the template or in the target code (e.g. Lua), and keep it small. Validate values in `values.schema.json`, not with template `fail`s.
 
 | Command | What it does |
 |---|---|
-| `make render` | gomplate: templates + `envs/<env>.yaml` → flat `build/<env>/` (Envoy config, Lua, manifests, kustomization) |
+| `make render` | `helm template` with `envs/<env>.yaml` → `build/<env>/manifests.yaml`, plus `build/<env>/config/` (the ConfigMap's files) |
+| `make lint` | `helm lint --strict` with every environment's values |
+| `make test` | Lua unit tests only (Go only: no Helm, no render) |
 | `make validate` | `envoy --mode validate` for every environment |
-| `make manifests` | `kubectl kustomize build/<env>` → `build/<env>/manifests.yaml`, for review |
-| `make check` | render + `go vet` + all tests: rendered-output checks and Lua unit tests (`go test ./test/lua` for Lua only) |
+| `make check` | lint + render + `go vet` + all tests (rendered-output checks and Lua unit tests) |
 
 ## 8. Hand-over
 

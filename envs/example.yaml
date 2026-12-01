@@ -1,0 +1,38 @@
+# Example environment for the DigitalHub proxy.
+#
+#   cp envs/example.yaml envs/<env>.yaml
+#
+# then replace every CHANGE_ME. This file holds only the required values; every
+# other value has a default in chart/values.yaml (documented there), and you
+# override only what differs. Unknown keys, missing or invalid values are
+# rejected when rendering (chart/values.schema.json).
+# This file itself is never rendered.
+
+# Public host of the proxy, with :port if users reach it on a non-default port.
+proxyEndpoint: CHANGE_ME           # e.g. proxy.example.com
+
+cors:
+  # The console origin.
+  exactOrigins:
+  - CHANGE_ME                      # e.g. https://console.example.com
+
+# Namespace where DigitalHub runs workloads (usually the proxy's own namespace).
+localDomain: CHANGE_ME             # e.g. digitalhub
+
+jwt:
+  issuer: CHANGE_ME                # core's DH_ENDPOINT, e.g. https://core.example.com
+  audience: CHANGE_ME              # core's DH_NAME
+
+core:
+  host: CHANGE_ME                  # core's in-cluster Service, e.g. digitalhub-core
+
+k8s:
+  # How the proxy is exposed: ingress | gateway | none. Keep only the matching
+  # section below and delete the other.
+  expose: CHANGE_ME
+  ingress:
+    className: CHANGE_ME           # e.g. nginx
+    # tlsSecret: proxy-tls         # certificate for proxyEndpoint and *.proxyEndpoint
+  gateway:
+    name: CHANGE_ME
+    namespace: CHANGE_ME

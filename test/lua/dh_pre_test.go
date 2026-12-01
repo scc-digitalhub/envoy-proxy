@@ -11,7 +11,7 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-// Rendered with envs/test.yaml: proxy_endpoint=proxy.test, local_domain=test-ns,
+// Test config (test/lua/dh_config.lua): proxy_endpoint=proxy.test, local_domain=test-ns,
 // CORS exact http://console.test, prefix http://localhost:<port>, test_hooks=true.
 
 var base = map[string]string{
@@ -620,5 +620,47 @@ func TestOnResponse(t *testing.T) {
 	}
 	if h := runResponse(t, L, map[string]string{":status": "503", "x-envoy-upstream-service-time": "3"}); h["x-503-origin"] != "upstream" {
 		t.Errorf("503 upstream: %v", h)
+	}
+}
+
+// DH.configure checks the environment config at load time: anything invalid
+// raises, so Envoy refuses to start instead of running with bad settings.
+func TestConfigure(t *testing.T) {
+	L := newState(t)
+	valid := `{ proxy_endpoint = "proxy.test:8080", public_scheme = "http", local_domain = "ns",
+		cors_exact_origins = {}, cors_origin_prefixes = { "http://localhost:" }, whitelisted_hosts = {}, debug = false }`
+	configure := func(override string) (*lua.LTable, error) {
+		src := "local c = " + valid + "\n" + override + "\nreturn DH.configure(c, require('dh_headers'))"
+		if err := L.DoString(src); err != nil {
+			return nil, err
+		}
+		ret := L.Get(-1)
+		L.Pop(1)
+		return ret.(*lua.LTable), nil
+	}
+
+	cfg, err := configure("")
+	if err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	if got := L.GetField(cfg, "proxy_host").String(); got != "proxy.test" {
+		t.Errorf("proxy_host = %q, want the endpoint without its port", got)
+	}
+	if L.GetField(cfg, "test_hooks") != lua.LFalse {
+		t.Error("test_hooks must default to false")
+	}
+
+	for name, override := range map[string]string{
+		"scheme ftp":           `c.public_scheme = "ftp"`,
+		"empty endpoint":       `c.proxy_endpoint = ""`,
+		"missing local_domain": `c.local_domain = nil`,
+		"origins not a list":   `c.cors_exact_origins = "http://console.test"`,
+		"empty origin":         `c.cors_origin_prefixes = { "" }`,
+		"missing whitelist":    `c.whitelisted_hosts = nil`,
+		"debug not a boolean":  `c.debug = "false"`,
+	} {
+		if _, err := configure(override); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

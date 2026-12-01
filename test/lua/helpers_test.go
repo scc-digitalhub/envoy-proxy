@@ -1,12 +1,12 @@
 // Package luatest unit-tests the Envoy Lua filters outside Envoy, with
-// gopher-lua (Lua 5.1). It loads the filters as rendered for the test env
-// (build/test/, from `make render`). Envoy's own runtime (LuaJIT) is covered
-// by `make validate` (compiles the Lua) and the e2e suite.
+// gopher-lua (Lua 5.1). It loads the plain Lua sources from chart/files/ with the
+// test config (test/lua/dh_config.lua): no rendering needed. Envoy's own
+// runtime (LuaJIT) is covered by `make validate`, which loads the rendered
+// config.
 package luatest
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,24 +17,25 @@ import (
 
 const repoRoot = "../.."
 
-// newState loads the rendered dh_pre.lua (env "test") and the Envoy mock.
+// newState loads dh_pre.lua and the Envoy mock.
 func newState(t *testing.T) *lua.LState {
 	t.Helper()
-	src, err := os.ReadFile(filepath.Join(repoRoot, "build/test/dh_pre.lua"))
-	if err != nil {
-		t.Fatalf("%v (run `make render` first)", err)
-	}
+	return loadLua(t, "chart/files/dh_pre.lua")
+}
+
+// loadLua returns a Lua state with the given filter and the Envoy mock loaded.
+// require finds the test config (test/lua/dh_config.lua) and the filters'
+// own modules (chart/files/), as LUA_PATH does in the pod.
+func loadLua(t *testing.T, filter string) *lua.LState {
+	t.Helper()
 	L := lua.NewState()
 	t.Cleanup(L.Close)
-	if err := L.DoString(string(src)); err != nil {
-		t.Fatalf("load dh_pre.lua: %v", err)
-	}
-	mock, err := os.ReadFile(filepath.Join(repoRoot, "test/lua/mock_envoy.lua"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := L.DoString(string(mock)); err != nil {
-		t.Fatalf("load mock_envoy.lua: %v", err)
+	path := filepath.Join(repoRoot, "test/lua/?.lua") + ";" + filepath.Join(repoRoot, "chart/files/?.lua")
+	L.SetField(L.GetGlobal("package"), "path", lua.LString(path))
+	for _, f := range []string{filter, "test/lua/mock_envoy.lua"} {
+		if err := L.DoFile(filepath.Join(repoRoot, f)); err != nil {
+			t.Fatalf("load %s: %v", f, err)
+		}
 	}
 	return L
 }

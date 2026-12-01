@@ -1,54 +1,56 @@
 # DigitalHub Envoy proxy. See README.md, docs/ and AGENTS.md.
 #
-# Everything deployed is rendered with gomplate into build/<env>/ from the
-# templates in envoy/ and k8s/proxy/, with envs/<env>.yaml as the root context
-# (and envoy/IMAGE for the pinned image).
-# Deploy: make render && kubectl apply -k build/<env>
+# Everything deployed comes from the Helm chart in chart/: Helm renders the
+# Envoy config, the Lua filters' settings (dh_config.lua) and the manifests
+# from chart/values.yaml and envs/<env>.yaml. The Lua filters are plain Lua.
+# Deploy: helm upgrade --install <release> chart -n <namespace> -f envs/<env>.yaml
+#     or: make render ENVS=<env> && kubectl apply -n <namespace> -f build/<env>/manifests.yaml
 
-ENVOY_IMAGE := $(shell cat envoy/IMAGE)
-# Every envs/<env>.yaml except the template.
-ENVS        := $(filter-out template,$(basename $(notdir $(wildcard envs/*.yaml))))
-GOMPLATE    := go run github.com/hairyhenderson/gomplate/v4/cmd/gomplate@v4.3.3
-# Output path for each template: build/<env>/<name without .tmpl> (flat).
-OUTPUT_MAP  := {{ .in | strings.TrimSuffix ".tmpl" }}
+HELM ?= helm
+# Every envs/<env>.yaml except the example.
+ENVS := $(filter-out example,$(basename $(notdir $(wildcard envs/*.yaml))))
 
-.PHONY: all render manifests validate check
+.PHONY: all render lint validate test check
 
 all: check
 
-## render: render every env into build/<env>/ (Envoy config first, then manifests)
+## render: render every env into build/<env>/: manifests.yaml (everything to
+## apply) and config/ (the ConfigMap's files as the pod sees them)
 render:
 	@for env in $(ENVS); do \
-	  if grep -n CHANGE_ME envs/$$env.yaml; then echo "FAIL: envs/$$env.yaml: replace every CHANGE_ME (see envs/template.yaml)"; exit 1; fi; \
 	  out=build/$$env; rm -rf "$$out"; mkdir -p "$$out"; \
-	  $(GOMPLATE) -c .=envs/$$env.yaml -d headers=envoy/headers.yaml \
-	    --input-dir envoy --exclude IMAGE --exclude headers.yaml \
-	    --output-map "$$out/"'$(OUTPUT_MAP)' || exit 1; \
-	  RENDER_OUT=$$out $(GOMPLATE) -c .=envs/$$env.yaml --input-dir k8s/proxy \
-	    --output-map "$$out/"'$(OUTPUT_MAP)' || exit 1; \
-	  echo "rendered $$out: $$(ls $$out | tr '\n' ' ')"; \
+	  $(HELM) template $$env chart -f envs/$$env.yaml > "$$out/manifests.yaml" || exit 1; \
+	  go run ./tools/unpack "$$out/manifests.yaml" "$$out/config" || exit 1; \
+	  echo "rendered $$out: manifests.yaml, config/ ($$(ls $$out/config | tr '\n' ' '))"; \
 	done
 
-## manifests: kustomize every env into build/<env>/manifests.yaml (for review)
-manifests: render
+## lint: helm lint --strict with every env's values
+lint:
 	@for env in $(ENVS); do \
-	  kubectl kustomize build/$$env > build/$$env/manifests.yaml || exit 1; \
-	  echo "wrote build/$$env/manifests.yaml"; \
+	  $(HELM) lint --strict --quiet chart -f envs/$$env.yaml || exit 1; \
 	done
 
-## validate: envoy --mode validate on every rendered env; fails on deprecated fields
+## validate: envoy --mode validate on every rendered env, with the env's image
+## and config dir; fails on deprecated fields (needs Docker)
 validate: render
 	@for env in $(ENVS); do \
-	  echo "validate $$env ($(ENVOY_IMAGE))"; \
-	  out=$$(docker run --rm -v "$(CURDIR)/build/$$env:/etc/envoy:ro" $(ENVOY_IMAGE) \
-	         --mode validate -c /etc/envoy/envoy.yaml 2>&1); rc=$$?; \
+	  m=build/$$env/manifests.yaml; \
+	  img=$$(sed -n 's/^ *image: "\(.*\)"$$/\1/p' $$m); \
+	  dir=$$(sed -n 's/^ *mountPath: "\(.*\)"$$/\1/p' $$m); \
+	  echo "validate $$env ($$img)"; \
+	  out=$$(docker run --rm -e "LUA_PATH=$$dir/?.lua;;" -v "$(CURDIR)/build/$$env/config:$$dir:ro" $$img \
+	         --mode validate -c $$dir/envoy.yaml 2>&1); rc=$$?; \
 	  echo "$$out" | grep -E "warning|error|critical|OK"; \
 	  if [ $$rc -ne 0 ]; then echo "FAIL: $$env invalid"; exit 1; fi; \
 	  if echo "$$out" | grep -q "Deprecated field"; then echo "FAIL: $$env uses deprecated fields"; exit 1; fi; \
 	done
 
-## check: render every env + Go vet + all tests (rendered-output checks, Lua
-## unit tests). No Docker or kubectl needed: validate and manifests are optional.
-check: render
+## test: Lua unit tests only (Go only: no Helm, no render)
+test:
+	go test -count=1 ./test/lua
+
+## check: lint + render every env + go vet + all tests (rendered-output checks,
+## Lua unit tests). Needs Go and Helm; no Docker or kubectl.
+check: lint render
 	go vet ./...
 	go test -count=1 ./...

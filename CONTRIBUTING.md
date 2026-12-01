@@ -26,12 +26,12 @@ For larger changes, open an issue to discuss the design before writing code.
 
 ## Development setup
 
-Requirements: `make` and Go 1.26+. Docker and `kubectl` are optional.
+Requirements: `make`, Go 1.26+ and Helm ≥ 4.3. Docker and `kubectl` are optional.
 
 ```sh
-make check        # render every environment, go vet, all tests (no Docker or kubectl)
+make test         # Lua unit tests only (Go only)
+make check        # helm lint, render every environment, go vet, all tests (no Docker or kubectl)
 make validate     # optional: validate the rendered Envoy config with the pinned Envoy image (Docker)
-make manifests    # optional: kustomize build of the rendered manifests (kubectl)
 ```
 
 To try a change on a local cluster, see
@@ -39,15 +39,16 @@ To try a change on a local cluster, see
 
 ## Making changes
 
-- **Everything deployed is rendered; nothing in it is hardcoded.**
-  - Templates live in `envoy/` and `k8s/proxy/`; environment values in `envs/<env>.yaml`; the Envoy image in `envoy/IMAGE`.
-  - A new value goes into both `envs/template.yaml` (as `CHANGE_ME` if it has no sane default) and `envs/test.yaml`.
-- **Rendering is gomplate with built-in functions only.** Don't add a custom renderer or template helpers.
+- **Everything deployed comes from the Helm chart; nothing in it is hardcoded.**
+  - Templates live in `chart/templates/` and `chart/files/`; defaults in `chart/values.yaml`; environment values in `envs/<env>.yaml`.
+  - A new value goes into `chart/values.yaml` (default and comment) and `chart/values.schema.json`; into `envs/example.yaml` only if it is required, and into `envs/test.yaml` if the tests need it.
+- **Rendering is Helm with built-in functions only.** Don't add a custom renderer or post-processing.
 - **Lua filters.**
+  - They are plain Lua, never templated. Their environment settings come from `dh_config.lua` (rendered from `chart/files/dh_config.lua.tmpl`, data only), loaded once when the filter loads and checked by `DH.configure`.
   - Keep `DH.decide` a pure function of the request table and the config.
   - Keep Envoy calls that suspend the script (`body()`, `respond()`) outside `pcall`.
   - Any error must fail closed.
-- **Headers.** The proxy strips only the headers listed in `envoy/headers.yaml` (plus the `auth` cookie pair). Add a header there before relying on it.
+- **Headers.** The proxy strips only the headers listed in `chart/files/dh_headers.lua` (plus the `auth` cookie pair). Add a header there before relying on it.
 - **Scope.** This repository is about the proxy, not the infrastructure under it: no gateways, ingress controllers, NetworkPolicies or cluster setup.
 - **Tests: keep them few.** Update the tests a change breaks. Discuss new tests in the pull request.
 - **Docs.** A change in behaviour, configuration or design updates the matching document in `docs/` (and the README for operator-facing changes) in the same pull request.

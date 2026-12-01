@@ -1,0 +1,121 @@
+# Values for the DigitalHub proxy chart.
+#
+# Every value is documented here with its default. An environment file
+# (envs/<env>.yaml, start from envs/example.yaml) sets the required values,
+# marked "required" below, and overrides only what differs. The chart's schema
+# (values.schema.json) rejects missing required values, invalid values and
+# unknown keys. See README.md for what each value means.
+
+# --- Public endpoint --------------------------------------------------------
+
+# Required. Public host of the proxy, with :port if users reach it on a
+# non-default port (e.g. proxy.localtest.me:8080). Workloads are served on
+# *.<host> (wildcard DNS record, and a certificate with https).
+proxyEndpoint: ""
+
+# Scheme of the public URL: https, or http for local setups without TLS.
+# It sets the /auth redirect and the auth cookie: https -> Secure; SameSite=None,
+# http -> SameSite=Lax (then the console and the proxy must share a site,
+# e.g. console.localtest.me and *.proxy.localtest.me).
+publicScheme: https
+
+# Browser origins allowed to call the proxy with credentials.
+cors:
+  # Required, at least one. The console origin (/auth rejects browser requests
+  # from other origins), e.g. https://console.example.com.
+  exactOrigins: []
+  # Origin prefixes followed by a port. Keep "http://localhost:" for
+  # `dhcli proxy` (its login page runs on localhost) or a local console.
+  # May be [].
+  prefixOrigins:
+  - "http://localhost:"
+
+# --- Workloads --------------------------------------------------------------
+
+# Required. Namespace where DigitalHub runs workloads: DNS suffix of
+# s-<name>.<localDomain>. Usually the namespace the proxy is installed in.
+localDomain: ""
+
+# Extra upstream hosts besides s-<name> services: exact names, reachable bare
+# or as <name>.<localDomain>. May be [].
+whitelistedHosts: []
+
+# Upstream response timeout for proxied requests (Envoy route timeout; 0s disables).
+routeTimeout: 15s
+
+# --- DigitalHub core (token validation) -------------------------------------
+
+jwt:
+  # Required. Core's DH_ENDPOINT, e.g. https://core.example.com.
+  issuer: ""
+  # Required. Core's DH_NAME.
+  audience: ""
+  jwksPath: /auth/jwks
+
+# Core's in-cluster Service, used to fetch the JWKS.
+core:
+  # Required, e.g. digitalhub-core.
+  host: ""
+  port: 8080
+
+# --- Kubernetes -------------------------------------------------------------
+
+k8s:
+  # Name of the Deployment, Service, PDB, Ingress/HTTPRoute, and prefix of the
+  # ConfigMap (<name>-config). Resources go to the release namespace.
+  name: platform-proxy
+  replicas: 2
+  maxUnavailable: 1                # PodDisruptionBudget
+  drainSeconds: 30                 # preStop delay so gateways stop sending traffic first
+  terminationGraceSeconds: 45      # must be greater than drainSeconds
+  # Required. How the proxy is exposed:
+  #   ingress: a networking.k8s.io/v1 Ingress (e.g. ingress-nginx); set k8s.ingress.
+  #   gateway: a Gateway API HTTPRoute on an existing Gateway; set k8s.gateway.
+  #   none:    only the Service; expose it yourself (or port-forward).
+  # Hosts routed to the proxy: proxyEndpoint, *.proxyEndpoint, *.localDomain.
+  expose: ""
+  ingress:
+    # Required with expose: ingress, e.g. nginx.
+    className: ""
+    # Secret with a certificate for proxyEndpoint and *.proxyEndpoint, or ""
+    # if TLS is terminated in front of the ingress controller.
+    tlsSecret: ""
+    # Passed through as-is, e.g. for ingress-nginx long-lived WebSockets:
+    #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    annotations: {}
+  gateway:
+    # Required with expose: gateway. Existing Gateway (TLS for proxyEndpoint
+    # and *.proxyEndpoint).
+    name: ""
+    namespace: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+
+# --- Keep as is unless you know why -----------------------------------------
+
+# Envoy image, pinned as tag@sha256:digest (the schema rejects anything else).
+image: envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+
+# Envoy listener port (also the container and Service port).
+listenPort: 8080
+
+# Health endpoint for the Kubernetes probes (Envoy's standard health_check filter).
+health:
+  port: 8081
+  path: /ready
+
+# Where the Envoy config and Lua filters are mounted in the container.
+configDir: /etc/envoy
+
+# Maximum body size of a /auth request.
+buffer:
+  maxRequestBytes: 131072
+
+# Per-request debug logs in the Lua filters.
+debug: false

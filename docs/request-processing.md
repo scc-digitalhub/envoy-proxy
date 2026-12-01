@@ -1,14 +1,14 @@
 # Request processing
 
 This is what the proxy does with a request, step by step. Names in `code` are
-the ones used in `envoy/envoy.yaml.tmpl`, `envoy/dh_pre.lua.tmpl` and
-`envoy/dh_post.lua.tmpl`.
+the ones used in `chart/files/envoy.yaml.tmpl`, `chart/files/dh_pre.lua` and
+`chart/files/dh_post.lua`.
 
 ## Listeners and routes
 
 | Listener | Port | Purpose |
 |---|---|---|
-| `listener_0` | `listen_port` (8080) | All proxy traffic, plain HTTP behind the front end |
+| `listener_0` | `listenPort` (8080) | All proxy traffic, plain HTTP behind the front end |
 | `health` | `health.port` (8081) | Envoy's standard `health_check` filter on `health.path` (`/ready`); other paths 404. Used by the Kubernetes probes. |
 | admin | 127.0.0.1:9901 | Envoy admin, reachable only from inside the pod |
 
@@ -20,10 +20,10 @@ Two virtual hosts on `listener_0`:
 | `workloads` | `*` | the default route |
 
 The **default route** goes to `dynamic_forward_proxy_cluster`, has WebSocket
-upgrades enabled, the `route_timeout` upstream timeout (15s by default),
+upgrades enabled, the `routeTimeout` upstream timeout (15s by default),
 buffering disabled, and the CORS policy. There is no CONNECT route.
 
-`<proxy host>` is `proxy_endpoint` without its port, if it has one.
+`<proxy host>` is `proxyEndpoint` without its port, if it has one.
 
 ## Filter chain
 
@@ -33,7 +33,7 @@ buffer → dh_pre → cors → jwt_authn → dynamic_forward_proxy → dh_post �
 
 | Filter | Role |
 |---|---|
-| `buffer` | Buffers the request body, up to `buffer.max_request_bytes`, on the `/auth` route only. Disabled everywhere else. |
+| `buffer` | Buffers the request body, up to `buffer.maxRequestBytes`, on the `/auth` route only. Disabled everywhere else. |
 | `dh_pre` (Lua) | Routing decision, `/auth`, host filter, entry stripping of spoofed headers. Answers directly when it rejects a request. |
 | `cors` | Answers **every** CORS preflight itself (`forward_not_matching_preflights: false`). Allow headers are sent only for allowed origins. Adds CORS headers to proxied responses. |
 | `jwt_authn` | Validates the core token (provider `dhcore`: issuer, audience, JWKS from core). Stores the payload in dynamic metadata (`jwt_payload`). |
@@ -62,10 +62,23 @@ never reaches the upstream: `dh_post` removes it anyway.
 `dh_pre` is a pure function, `DH.decide(req, cfg)`, wrapped by
 `envoy_on_request`.
 
+### Settings (`DH.configure`)
+
+When Envoy loads the filter (once per worker, never per request), `dh_pre`
+loads two modules with `require`, found through `LUA_PATH` in the config
+directory:
+
+- `dh_config`: the environment's settings, rendered by Helm from the values (data only);
+- `dh_headers`: the headers the proxy handles.
+
+`DH.configure` checks them and builds `DH.CFG`. It derives the proxy host from
+the endpoint (`proxyEndpoint`). If a value is missing or invalid, it raises an error, and
+Envoy refuses to start.
+
 ### Wrapper (`envoy_on_request`)
 
 1. Build a plain request table from the headers `decide` may read (`DH.REQUEST_HEADERS`).
-2. Remove client-supplied copies of the proxy's internal and identity headers (`strip_on_entry`, from `envoy/headers.yaml`), so a client can never spoof `x-dh-user` and the like.
+2. Remove client-supplied copies of the proxy's internal and identity headers (`strip_on_entry`, from `chart/files/dh_headers.lua`), so a client can never spoof `x-dh-user` and the like.
 3. If the request is a form POST to `/auth`, read the body.
 4. Run `decide`, and apply its header operations, or send its direct response.
 
@@ -77,7 +90,7 @@ headers.
 
 In order:
 
-1. **Test hook.** Only with `test_hooks: true` (the test environment): `x-dh-test-panic` raises an error.
+1. **Test hook.** Only with `test_hooks = true`, which only the unit tests' config sets (rendered configs never do): `x-dh-test-panic` raises an error.
 2. **CONNECT** → `405 CONNECT not supported`.
 3. **Method override.** `X-Proxy-Method` must be GET, HEAD, POST, PUT, PATCH or DELETE, otherwise `400`. OPTIONS, CONNECT and TRACE can't be smuggled in.
 4. **Cookie to header.** Without `Authorization`, the `auth` cookie value (exact name) becomes `Authorization: Bearer <value>`.
@@ -95,11 +108,11 @@ In order:
 
 ### Host filter
 
-`DH.is_allowed_host(host, cfg)` accepts `<base>[.<local_domain>][:<port>]`:
+`DH.is_allowed_host(host, cfg)` accepts `<base>[.<localDomain>][:<port>]`:
 
 - **port**, if present: digits, 1–65535;
-- **suffix**, if present: exactly `local_domain`, so no other namespace and no external host;
-- **base**: an exact `whitelisted_hosts` entry, or a DigitalHub service name: `s-` followed by lowercase letters, digits and `-`, at most 63 characters, not ending in `-`.
+- **suffix**, if present: exactly `localDomain`, so no other namespace and no external host;
+- **base**: an exact `whitelistedHosts` entry, or a DigitalHub service name: `s-` followed by lowercase letters, digits and `-`, at most 63 characters, not ending in `-`.
 
 It is purely syntactic: it says "this looks like a platform service", not
 "this user may use it".
@@ -119,7 +132,7 @@ Reached with any path `/auth` (query string allowed) on the proxy host:
 5. **Port**: from the target, then `x-proxy-port`, then 80. Must be 1–65535, otherwise `400 Invalid x-proxy-port` (it ends up in the redirect host).
 6. **Host filter** on the target → `403`.
 7. **Response** `303 See Other`:
-   - `Location: <public_scheme>://<svc>--<port>.<proxy_endpoint><path>`. `<svc>` is the first DNS label of the target; `proxy_endpoint` keeps its port, if any.
+   - `Location: <publicScheme>://<svc>--<port>.<proxyEndpoint><path>`. `<svc>` is the first DNS label of the target; `proxyEndpoint` keeps its port, if any.
    - With a token: `Set-Cookie: auth=<token>; Domain=.<proxy host>; Path=/; HttpOnly` plus `Secure; SameSite=None` (https) or `SameSite=Lax` (http).
    - For an allowed `Origin`: `Access-Control-Allow-Origin`, `-Allow-Credentials: true`, `Vary: Origin`. A direct Lua response doesn't pass through the `cors` filter, so `dh_pre` adds these itself, from the same origin lists.
 
@@ -133,7 +146,7 @@ Reached with any path `/auth` (query string allowed) on the proxy host:
 
 Last filter before the router, after `jwt_authn`:
 
-1. Remove the credential, proxy-control and internal headers (`envoy/headers.yaml`).
+1. Remove the credential, proxy-control and internal headers (`chart/files/dh_headers.lua`).
 2. In `cookie`, remove only the `auth=…` pair. If there is no such pair, the header is left byte-for-byte untouched. If nothing else is left, the header is removed.
 3. Set `x-dh-user` from the verified JWT payload: `preferred_username`, else `sub`; strings only. Without a verified payload, `x-dh-user` is removed.
 
@@ -150,7 +163,7 @@ Any error → `500 proxy error`.
 | 403 | Target rejected by the host filter; `/auth` from a disallowed `Origin` |
 | 405 | CONNECT; `/auth` with a method other than POST |
 | 500 | Internal error in `dh_pre` or `dh_post` (fail closed): body `proxy error` |
-| 503 / 504 | Upstream unreachable / slower than `route_timeout`; see `x-503-origin` |
+| 503 / 504 | Upstream unreachable / slower than `routeTimeout`; see `x-503-origin` |
 
 ## Access log
 

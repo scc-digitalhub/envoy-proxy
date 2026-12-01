@@ -1,8 +1,6 @@
 package luatest
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
@@ -11,17 +9,7 @@ import (
 // dh_post strips credentials and internal headers before upstream, keeps
 // everything else, and sets x-dh-user only from the verified JWT payload.
 func TestDhPost(t *testing.T) {
-	L := lua.NewState()
-	t.Cleanup(L.Close)
-	for _, f := range []string{"build/test/dh_post.lua", "test/lua/mock_envoy.lua"} {
-		src, err := os.ReadFile(filepath.Join(repoRoot, f))
-		if err != nil {
-			t.Fatalf("%v (run `make render` first)", err)
-		}
-		if err := L.DoString(string(src)); err != nil {
-			t.Fatalf("load %s: %v", f, err)
-		}
-	}
+	L := loadLua(t, "chart/files/dh_post.lua")
 
 	run := func(headers map[string]string, payload map[string]string) Snapshot {
 		t.Helper()

@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.k8s.name }}
+  labels:
+    {{- include "proxy.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "proxy.selector" . | nindent 4 }}
+  ports:
+  - name: http
+    port: {{ .Values.listenPort | int }}
+    targetPort: http

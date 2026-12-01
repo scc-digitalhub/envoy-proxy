@@ -26,13 +26,13 @@ Summary
   <what the issue is, in two or three sentences>
 
 Affected component
-  <Lua filter dh_pre / dh_post, Envoy config, Kubernetes manifests, rendering, other>
+  <Lua filter dh_pre / dh_post, Envoy config, Helm chart (manifests, values), other>
 
 Affected version
-  <commit SHA or date of your checkout; Envoy image from envoy/IMAGE>
+  <commit SHA or date of your checkout; Envoy image (the chart's `image` value)>
 
 Deployment details
-  <k8s.expose (ingress / gateway / none), public_scheme, and any non-default
+  <k8s.expose (ingress / gateway / none), publicScheme, and any non-default
    value in your envs/<env>.yaml that matters; redact real hostnames if you prefer>
 
 Steps to reproduce

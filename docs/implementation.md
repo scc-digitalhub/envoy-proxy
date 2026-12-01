@@ -7,7 +7,7 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 **Envoy, statically configured.**
 - The proxy started as a hand-written Envoy config, and Envoy already does the hard parts: JWT validation with remote JWKS, DNS-based dynamic upstreams, WebSockets, CORS, health checks.
 - A static config is enough: nothing changes at runtime except the services, which DNS resolves. No control plane (xDS) to run.
-- The image is pinned by digest (`envoy/IMAGE`) and is the same one `make validate` uses.
+- The image is pinned by digest (`image` in the chart's values; the schema rejects an unpinned one), and `make validate` uses the same one.
 
 **Lua for routing and stripping, not a custom service.**
 - The routing rules (four modes, `/auth`, the host filter) are small and stateless. Lua runs them in-process with no extra hop and nothing else to deploy.
@@ -17,12 +17,19 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - `DH.decide(req, cfg)` takes a plain table and returns header operations or a direct response. It never calls Envoy, so it is unit-tested outside Envoy.
 - The wrapper does the Envoy calls and runs everything under `pcall`, so an error fails closed (500) instead of skipping checks. Only `body()` and `respond()`, which suspend the script, stay outside `pcall`, as Envoy requires.
 
-**Settings are rendered into the Lua as literals.**
-- `DH.CFG` (proxy host, local domain, CORS origins, whitelist, scheme…) is written into the generated Lua file at build time.
-- Reading them per request, e.g. from route metadata, was rejected: it would cost a lookup on every request.
+**The Lua filters are plain Lua; their settings are loaded once, at startup.**
+- `dh_pre.lua` and `dh_post.lua` are never templated. They are deployed exactly as they are in the repository, and the unit tests load those same files.
+- The settings (proxy endpoint, local domain, CORS origins, whitelist, scheme, debug) are one rendered data module, `dh_config.lua` (`return { ... }`). It is the only rendered Lua, and it contains no logic.
+- Envoy runs a Lua filter's top-level code once per worker when it loads the filter. There `dh_pre` loads the module with `require` (`LUA_PATH`, set in the Deployment, points to the config directory) and `DH.configure` checks it. Per request, reading a setting is reading a field of a table, exactly as with values written into the code.
+- An invalid config raises an error at load time, and Envoy refuses to start: a pod with a broken config never becomes ready.
+- Rejected alternatives:
+  - reading the settings per request, e.g. from route metadata (a lookup on every request);
+  - rendering the settings into the filter code (the code would no longer be plain Lua, and the tests would depend on a render);
+  - environment variables (lists such as CORS origins would have to be packed into strings).
+- Test-only behaviour (`test_hooks`) is not a setting any environment can render. Only the unit tests' config enables it.
 
 **One list of handled headers.**
-- `envoy/headers.yaml` is the single list of headers the proxy reads, strips at entry, strips before upstream, or sets. Both Lua filters render from it.
+- `chart/files/dh_headers.lua` is the single list of headers the proxy reads, strips at entry, strips before upstream, or sets. Both Lua filters load it with `require`.
 - The proxy strips only those, plus the `auth` cookie pair, and leaves everything else alone. Workloads keep their own cookies and headers.
 
 **CORS.**
@@ -32,41 +39,44 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 
 **Health and lifecycle.**
 - A separate listener with Envoy's standard `health_check` filter. Nothing custom, and the admin interface stays on localhost.
-- A native `preStop` sleep (`k8s.drain_seconds`, 30s) keeps the pod serving while it is removed from the load balancers. No `sleep` binary is needed in the image.
+- A native `preStop` sleep (`k8s.drainSeconds`, 30s) keeps the pod serving while it is removed from the load balancers. No `sleep` binary is needed in the image.
 - A PDB with `maxUnavailable: 1`: one pod stays up with two replicas, and node drains are never blocked with one.
 
 **Local and self-contained setups.**
-- `public_scheme: http` gives a cookie the browser keeps without TLS (`SameSite=Lax`, no `Secure`).
-- `proxy_endpoint` may carry a port. It is kept in redirects and stripped wherever a bare host is needed.
+- `publicScheme: http` gives a cookie the browser keeps without TLS (`SameSite=Lax`, no `Secure`).
+- `proxyEndpoint` may carry a port. It is kept in redirects and stripped wherever a bare host is needed.
 - So the browser flow works over a plain `kubectl port-forward`.
 
 ## Configuration and build
 
-**Everything deployed is rendered; nothing in it is hardcoded.**
-- Templates: `envoy/*.tmpl`, `k8s/proxy/*.yaml.tmpl`.
-- Values: one `envs/<env>.yaml` per environment, plus `envoy/IMAGE`.
-- `envs/` in the repository holds only `template.yaml` (operators copy it; required values are `CHANGE_ME`, and rendering refuses a file that still has one) and `test.yaml` (the test suite). Operators' environment files are gitignored.
+**One Helm chart; nothing deployed is hardcoded.**
+- `chart/` holds everything deployed: `templates/` (the manifests), `files/` (the Envoy config template, the plain Lua filters and the template of their settings), `values.yaml` and `values.schema.json`.
+- Helm renders the Envoy config, `dh_config.lua` and the manifests from the values. It never touches the Lua filters: the ConfigMap carries them unchanged.
+- An environment is one values file, `envs/<env>.yaml`, that sets the required values and overrides only what differs from the chart's defaults. `envs/` in the repository holds only `example.yaml` (operators copy it) and `test.yaml` (the test suite); operators' environment files are gitignored.
+- Templates use only Helm's built-in functions; the few shared snippets are in `templates/_helpers.tpl`.
 
-**gomplate, not a custom renderer.**
-- [gomplate](https://docs.gomplate.ca) v4.3.3 is run with `go run` at a pinned version, so it isn't a module dependency.
-- Templates use only its built-ins: quoting, `printf`, regex replace, `file.Read`, SHA-256, `fail`.
-- The values file is the root context, and a missing key is an error.
+**The schema checks the values.** `values.schema.json` makes required values mandatory, checks hosts, origins, ports, enums (`publicScheme`, `k8s.expose`) and the pinned image, and rejects unknown keys, so a typo in an environment file fails the render instead of silently using a default.
+
+**Why Helm (after gomplate).**
+- The first version rendered with gomplate into a kustomize directory. Helm does natively what that setup needed extra steps for: the config checksum (`include … | sha256sum`), value validation (the schema, instead of a `CHANGE_ME` check and template `fail`s), defaults with per-environment overrides (instead of a complete copy of every value per environment).
+- Operators and CD systems (Argo CD, Flux) take a chart and a values file directly, and a self-contained platform can install the chart as a dependency.
+- `make render` still produces plain manifests (`helm template`) for those who deploy without Helm.
 - Rejected alternatives:
   - a hand-written Go renderer (too much custom code for templating);
   - logic-less templates like mustache (they can't quote values safely for YAML or Lua);
-  - Helm (heavier than needed, and the platform's existing charts are what this is moving away from).
+  - gomplate + kustomize (the first version; see above).
 
-**Kustomize as the output format.**
-- `make render` writes a flat `build/<env>/`: Envoy config, Lua filters, manifests and a `kustomization.yaml`. That kustomization sets the namespace and generates the ConfigMap from the rendered config.
-- Deploy with `kubectl apply -k build/<env>`, or ship the directory to a CD system.
-- The ConfigMap keeps a **fixed name**. The Deployment carries a `checksum/config` annotation, the SHA-256 of the rendered config, so a config change still rolls the pods.
+**Rendered output.**
+- `make render` writes `build/<env>/manifests.yaml` (`helm template`) and `build/<env>/config/`, the ConfigMap's files as the pod sees them, for review, the tests and `make validate`. A small unpacker (`tools/unpack`) extracts them; it does no rendering.
+- The manifests set no namespace: resources go to the release namespace (`helm -n`, or `kubectl apply -n`).
+- The ConfigMap keeps a **fixed name**. The Deployment carries a `checksum/config` annotation, a hash of the ConfigMap, so a change to the config or the Lua rolls the pods.
 
 **Exposure is a choice.** `k8s.expose`:
 - `ingress`: a standard Ingress, with class, optional TLS secret and pass-through annotations;
 - `gateway`: a Gateway API HTTPRoute on an existing Gateway;
 - `none`: only the Service.
 
-Both the Ingress and the HTTPRoute route the same hosts: the proxy host, its wildcard, and `*.<local_domain>`.
+Both the Ingress and the HTTPRoute route the same hosts: the proxy host, its wildcard, and `*.<localDomain>`.
 
 ## Scope
 
@@ -82,9 +92,9 @@ This repository is about **the proxy**, not the infrastructure under it.
 
 | Suite | What it covers |
 |---|---|
-| `test/lua` | `dh_pre` and `dh_post` as rendered for the test environment, run with [gopher-lua](https://github.com/yuin/gopher-lua) (Lua 5.1) inside `go test`, with a small mock of Envoy's request/response handles (`mock_envoy.lua`): routing modes, `/auth`, cookies, CORS preflights, fail-closed behaviour, the open-redirect guard, `dh_post` stripping and identity. |
+| `test/lua` | `dh_pre` and `dh_post` loaded straight from `chart/files/` with the tests' config (`test/lua/dh_config.lua`), so neither Helm nor a render is needed (`make test`). Run with [gopher-lua](https://github.com/yuin/gopher-lua) (Lua 5.1) inside `go test`, with a small mock of Envoy's request/response handles (`mock_envoy.lua`): routing modes, `/auth`, cookies, CORS preflights, fail-closed behaviour, the open-redirect guard, `dh_post` stripping and identity. |
 | `test/vectors/hosts.json` | Host filter cases, as data. |
-| `test/render` | The rendered output: every environment renders, no hardcoded values, test hooks only in the test env, image pinned, manifest values and checksum, kustomization contents. |
+| `test/render` | The rendered output: every environment renders, the Lua filters are deployed unchanged, no hardcoded values, no environment renders test hooks, image pinned, no namespace set, manifest values and checksum, exposure. |
 
 - **gopher-lua instead of LuaJIT.** Envoy runs LuaJIT; the filters use only the standard Lua 5.1 library. gopher-lua keeps the tests inside `go test`, with no extra image.
 - **Envoy itself:** `make validate` runs the pinned image in validate mode, which also compiles the Lua. It is optional (needs Docker).
@@ -94,4 +104,4 @@ This repository is about **the proxy**, not the infrastructure under it.
   - the health endpoint;
   - 401 / 403 outcomes.
 
-`make check` runs everything that needs no Docker or kubectl: render, `go vet`, all tests.
+`make check` runs everything that needs no Docker or kubectl: `helm lint`, render, `go vet`, all tests. The chart was also installed on a kind cluster: pod ready, `/auth` in http mode with a port, a config change rolling the pods.

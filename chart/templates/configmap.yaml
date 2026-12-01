@@ -1,0 +1,22 @@
+{{- /*
+  Envoy config and Lua filters, mounted at configDir. Fixed name: the
+  Deployment's checksum/config annotation (a hash of this manifest) rolls the
+  pods when it changes.
+  Rendered from values: envoy.yaml and dh_config.lua (files/*.tmpl, via tpl).
+  The Lua filters (files/*.lua) are plain Lua, copied unchanged.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.k8s.name }}-config
+  labels:
+    {{- include "proxy.labels" . | nindent 4 }}
+data:
+  envoy.yaml: |
+    {{- tpl (.Files.Get "files/envoy.yaml.tmpl") . | nindent 4 }}
+  dh_config.lua: |
+    {{- tpl (.Files.Get "files/dh_config.lua.tmpl") . | nindent 4 }}
+  {{- range list "dh_headers.lua" "dh_pre.lua" "dh_post.lua" }}
+  {{ . }}: |
+    {{- $.Files.Get (printf "files/%s" .) | nindent 4 }}
+  {{- end }}

@@ -1,15 +1,18 @@
 // Package rendertest checks the output of `make render` (build/<env>/):
-// everything deployed must be rendered from templates + envs/<env>.yaml,
-// with no hardcoded environment values. Run `make render` first
+// manifests.yaml (`helm template` with envs/<env>.yaml) and config/ (the
+// ConfigMap's files). Everything deployed must come from the chart and the
+// values, with no hardcoded environment values. Run `make render` first
 // (`make check` does it).
 package rendertest
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -18,9 +21,11 @@ import (
 
 const repoRoot = "../.."
 
-// Files every env renders, flat in build/<env>/ (plus ingress.yaml or
-// httproute.yaml, depending on k8s.expose).
-var rendered = []string{"envoy.yaml", "dh_pre.lua", "dh_post.lua", "deploy.yaml", "service.yaml", "pdb.yaml", "kustomization.yaml"}
+// Files in the ConfigMap; the plain Lua filters are copied from chart/files/.
+var (
+	configFiles = []string{"envoy.yaml", "dh_config.lua", "dh_headers.lua", "dh_pre.lua", "dh_post.lua"}
+	plainLua    = []string{"dh_headers.lua", "dh_pre.lua", "dh_post.lua"}
+)
 
 func envNames(t *testing.T) []string {
 	t.Helper()
@@ -30,87 +35,135 @@ func envNames(t *testing.T) []string {
 	}
 	var envs []string
 	for _, p := range paths {
-		if env := strings.TrimSuffix(filepath.Base(p), ".yaml"); env != "template" {
+		if env := strings.TrimSuffix(filepath.Base(p), ".yaml"); env != "example" {
 			envs = append(envs, env)
 		}
 	}
 	return envs
 }
 
-func read(t *testing.T, env, name string) []byte {
+func read(t *testing.T, path ...string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot, "build", env, name))
+	b, err := os.ReadFile(filepath.Join(append([]string{repoRoot}, path...)...))
 	if err != nil {
 		t.Fatalf("%v (run `make render` first)", err)
 	}
 	return b
 }
 
-func unmarshal(t *testing.T, b []byte, out any) {
+// objects returns the rendered objects of an env by kind (one of each).
+func objects(t *testing.T, env string) map[string]*yaml.Node {
 	t.Helper()
-	if err := yaml.Unmarshal(b, out); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(read(t, "build", env, "manifests.yaml")))
+	out := map[string]*yaml.Node{}
+	for {
+		var n yaml.Node
+		if err := dec.Decode(&n); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("%s: invalid YAML: %v", env, err)
+		}
+		var head struct {
+			Kind     string
+			Metadata struct{ Namespace string }
+		}
+		if err := n.Decode(&head); err != nil {
+			t.Fatal(err)
+		}
+		if head.Kind == "" {
+			continue
+		}
+		if out[head.Kind] != nil {
+			t.Errorf("%s: more than one %s", env, head.Kind)
+		}
+		// Resources go to the release namespace (helm -n, or kubectl apply -n).
+		if head.Metadata.Namespace != "" {
+			t.Errorf("%s: %s sets namespace %q", env, head.Kind, head.Metadata.Namespace)
+		}
+		out[head.Kind] = &n
+	}
+	return out
+}
+
+func decode(t *testing.T, objs map[string]*yaml.Node, kind string, out any) {
+	t.Helper()
+	n := objs[kind]
+	if n == nil {
+		t.Fatalf("no %s rendered", kind)
+	}
+	if err := n.Decode(out); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAllEnvsRendered(t *testing.T) {
 	for _, env := range envNames(t) {
-		for _, name := range rendered {
-			b := read(t, env, name)
-			if strings.HasSuffix(name, ".yaml") {
-				var doc any
-				if err := yaml.Unmarshal(b, &doc); err != nil {
-					t.Errorf("%s/%s: invalid YAML: %v", env, name, err)
-				}
+		objs := objects(t, env)
+		for _, kind := range []string{"ConfigMap", "Deployment", "Service", "PodDisruptionBudget"} {
+			if objs[kind] == nil {
+				t.Errorf("%s: no %s", env, kind)
+			}
+		}
+		for _, name := range configFiles {
+			read(t, "build", env, "config", name)
+		}
+		// The Lua filters are deployed exactly as they are in the repository.
+		for _, name := range plainLua {
+			if !bytes.Equal(read(t, "build", env, "config", name), read(t, "chart", "files", name)) {
+				t.Errorf("%s: config/%s differs from chart/files/%s", env, name, name)
 			}
 		}
 	}
 }
 
-// No environment value may be hardcoded in any template: the test env render
+// No environment value may be hardcoded in the chart: the test env render
 // must not contain the values of the original hand-written dev config.
 func TestNoHardcodedEnvValues(t *testing.T) {
-	for _, name := range rendered {
-		content := string(read(t, "test", name))
-		for _, needle := range []string{"atlas.fbk.eu", "atlas-gateway", "dev-platform", "dev-"} {
-			if strings.Contains(content, needle) {
-				t.Errorf("test/%s contains dev value %q", name, needle)
-			}
+	content := string(read(t, "build", "test", "manifests.yaml"))
+	for _, needle := range []string{"atlas.fbk.eu", "atlas-gateway", "dev-platform", "dev-"} {
+		if strings.Contains(content, needle) {
+			t.Errorf("test render contains dev value %q", needle)
 		}
 	}
 }
 
-// Test-only hooks (x-dh-test-panic) must never be enabled outside the test env.
-func TestTestHooksOnlyInTestEnv(t *testing.T) {
+// Test-only hooks (x-dh-test-panic) can't be enabled by any environment: the
+// rendered config never sets test_hooks (only the unit tests' config does).
+func TestTestHooksNeverRendered(t *testing.T) {
 	for _, env := range envNames(t) {
-		lua := string(read(t, env, "dh_pre.lua"))
-		on := strings.Contains(lua, "test_hooks = true,")
-		if !on && !strings.Contains(lua, "test_hooks = false,") {
-			t.Fatalf("%s: test_hooks not rendered", env)
-		}
-		if on != (env == "test") {
-			t.Errorf("env %s: test_hooks = %v", env, on)
+		if strings.Contains(string(read(t, "build", env, "config", "dh_config.lua")), "test_hooks") {
+			t.Errorf("%s: dh_config.lua sets test_hooks", env)
 		}
 	}
 }
 
 func TestImagePinned(t *testing.T) {
-	img, err := os.ReadFile(filepath.Join(repoRoot, "envoy/IMAGE"))
-	if err != nil {
+	var values struct{ Image string }
+	if err := yaml.Unmarshal(read(t, "chart", "values.yaml"), &values); err != nil {
 		t.Fatal(err)
 	}
-	want := strings.TrimSpace(string(img))
-	if !strings.Contains(want, "@sha256:") {
-		t.Fatalf("envoy/IMAGE must be pinned as tag@sha256:digest, got %q", want)
+	pinned := regexp.MustCompile(`^[^\s@]+:[^\s@]+@sha256:[a-f0-9]{64}$`)
+	if !pinned.MatchString(values.Image) {
+		t.Fatalf("chart/values.yaml image must be pinned as tag@sha256:digest, got %q", values.Image)
 	}
 	for _, env := range envNames(t) {
-		if !strings.Contains(string(read(t, env, "deploy.yaml")), "image: "+want+"\n") {
-			t.Errorf("%s: deploy.yaml does not use %s", env, want)
+		var deploy struct {
+			Spec struct {
+				Template struct {
+					Spec struct{ Containers []struct{ Image string } }
+				}
+			}
+		}
+		decode(t, objects(t, env), "Deployment", &deploy)
+		if img := deploy.Spec.Template.Spec.Containers[0].Image; !pinned.MatchString(img) {
+			t.Errorf("%s: unpinned image %q", env, img)
 		}
 	}
 }
 
 func TestManifests(t *testing.T) {
+	objs := objects(t, "test")
+
 	var deploy struct {
 		Metadata struct{ Name string }
 		Spec     struct {
@@ -120,6 +173,7 @@ func TestManifests(t *testing.T) {
 				Spec     struct {
 					Containers []struct {
 						Args  []string
+						Env   []struct{ Name, Value string }
 						Ports []struct {
 							ContainerPort int `yaml:"containerPort"`
 						}
@@ -134,7 +188,7 @@ func TestManifests(t *testing.T) {
 			}
 		}
 	}
-	unmarshal(t, read(t, "test", "deploy.yaml"), &deploy)
+	decode(t, objs, "Deployment", &deploy)
 	c := deploy.Spec.Template.Spec.Containers[0]
 	if deploy.Metadata.Name != "platform-proxy" || deploy.Spec.Replicas != 1 {
 		t.Errorf("deploy name/replicas = %s/%d", deploy.Metadata.Name, deploy.Spec.Replicas)
@@ -145,20 +199,38 @@ func TestManifests(t *testing.T) {
 	if !reflect.DeepEqual(c.Args, []string{"-c", "/etc/envoy/envoy.yaml"}) || c.VolumeMounts[0].MountPath != "/etc/envoy" {
 		t.Errorf("args = %v, mount = %v", c.Args, c.VolumeMounts)
 	}
+	if len(c.Env) != 1 || c.Env[0].Name != "LUA_PATH" || c.Env[0].Value != "/etc/envoy/?.lua;;" {
+		t.Errorf("env = %+v, want LUA_PATH for the config dir", c.Env)
+	}
 	if got := deploy.Spec.Template.Spec.Volumes[0].ConfigMap.Name; got != "platform-proxy-config" {
 		t.Errorf("configMap = %q", got)
 	}
-	// The checksum is the sha256 of the rendered config, so a config change rolls the pods.
-	sum := sha256.Sum256([]byte(string(read(t, "test", "envoy.yaml")) + string(read(t, "test", "dh_pre.lua")) + string(read(t, "test", "dh_post.lua"))))
-	if got := deploy.Spec.Template.Metadata.Annotations["checksum/config"]; got != hex.EncodeToString(sum[:]) {
-		t.Errorf("checksum/config = %q, want sha256 of envoy.yaml+dh_pre.lua+dh_post.lua", got)
+	// A hash of the ConfigMap, so a config change rolls the pods.
+	if got := deploy.Spec.Template.Metadata.Annotations["checksum/config"]; !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(got) {
+		t.Errorf("checksum/config = %q, want a sha256", got)
+	}
+
+	var cm struct {
+		Metadata struct{ Name string }
+		Data     map[string]string
+	}
+	decode(t, objs, "ConfigMap", &cm)
+	var keys []string
+	for k := range cm.Data {
+		keys = append(keys, k)
+	}
+	if cm.Metadata.Name != "platform-proxy-config" || len(keys) != len(configFiles) {
+		t.Errorf("configMap %s keys = %v, want %v", cm.Metadata.Name, keys, configFiles)
 	}
 
 	// The test env exposes the proxy with an Ingress.
+	if objs["HTTPRoute"] != nil {
+		t.Error("HTTPRoute rendered with expose: ingress")
+	}
 	type backend struct {
 		Service struct {
 			Name string
-			Port struct{ Number int }
+			Port struct{ Name string }
 		}
 	}
 	var ing struct {
@@ -177,11 +249,11 @@ func TestManifests(t *testing.T) {
 			}
 		}
 	}
-	unmarshal(t, read(t, "test", "ingress.yaml"), &ing)
+	decode(t, objs, "Ingress", &ing)
 	var hosts []string
 	for _, r := range ing.Spec.Rules {
 		hosts = append(hosts, r.Host)
-		if b := r.HTTP.Paths[0].Backend.Service; b.Name != "platform-proxy" || b.Port.Number != 8080 {
+		if b := r.HTTP.Paths[0].Backend.Service; b.Name != "platform-proxy" || b.Port.Name != "http" {
 			t.Errorf("%s: backend = %+v", r.Host, b)
 		}
 	}
@@ -199,51 +271,20 @@ func TestManifests(t *testing.T) {
 	var svc struct {
 		Spec struct {
 			Ports []struct {
+				Name       string
 				Port       int
-				TargetPort int `yaml:"targetPort"`
+				TargetPort string `yaml:"targetPort"`
 			}
 		}
 	}
-	unmarshal(t, read(t, "test", "service.yaml"), &svc)
-	if p := svc.Spec.Ports[0]; p.Port != 8080 || p.TargetPort != 8080 {
+	decode(t, objs, "Service", &svc)
+	if p := svc.Spec.Ports[0]; p.Port != 8080 || p.TargetPort != "http" {
 		t.Errorf("service ports = %+v", p)
 	}
 }
 
-func TestKustomization(t *testing.T) {
-	var k struct {
-		Kind             string
-		Namespace        string
-		Resources        []string
-		GeneratorOptions struct {
-			DisableNameSuffixHash bool `yaml:"disableNameSuffixHash"`
-		} `yaml:"generatorOptions"`
-		ConfigMapGenerator []struct {
-			Name  string
-			Files []string
-		} `yaml:"configMapGenerator"`
-	}
-	unmarshal(t, read(t, "test", "kustomization.yaml"), &k)
-	if k.Kind != "Kustomization" || k.Namespace != "test-ns" {
-		t.Errorf("kind/namespace = %s/%s", k.Kind, k.Namespace)
-	}
-	for _, r := range k.Resources {
-		read(t, "test", r) // every resource is rendered
-	}
-	if want := []string{"deploy.yaml", "service.yaml", "pdb.yaml", "ingress.yaml"}; !reflect.DeepEqual(k.Resources, want) {
-		t.Errorf("resources = %v", k.Resources)
-	}
-	if !k.GeneratorOptions.DisableNameSuffixHash {
-		t.Error("ConfigMap name must not get a hash suffix")
-	}
-	if len(k.ConfigMapGenerator) != 1 || k.ConfigMapGenerator[0].Name != "platform-proxy-config" ||
-		!reflect.DeepEqual(k.ConfigMapGenerator[0].Files, []string{"envoy.yaml", "dh_pre.lua", "dh_post.lua"}) {
-		t.Errorf("configMapGenerator = %+v", k.ConfigMapGenerator)
-	}
-}
-
 func TestEnvoyConfig(t *testing.T) {
-	cfg := string(read(t, "test", "envoy.yaml"))
+	cfg := string(read(t, "build", "test", "config", "envoy.yaml"))
 	for _, want := range []string{
 		"port_value: 8080 }",
 		`filename: "/etc/envoy/dh_pre.lua"`,
@@ -258,7 +299,7 @@ func TestEnvoyConfig(t *testing.T) {
 			t.Errorf("envoy.yaml missing %q", want)
 		}
 	}
-	lua := string(read(t, "test", "dh_pre.lua"))
+	lua := string(read(t, "build", "test", "config", "dh_config.lua"))
 	for _, want := range []string{
 		`proxy_endpoint = "proxy.test",`,
 		`local_domain = "test-ns",`,
@@ -267,7 +308,7 @@ func TestEnvoyConfig(t *testing.T) {
 		`debug = false,`,
 	} {
 		if !strings.Contains(lua, want) {
-			t.Errorf("dh_pre.lua missing %q", want)
+			t.Errorf("dh_config.lua missing %q", want)
 		}
 	}
 }

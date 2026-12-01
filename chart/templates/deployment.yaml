@@ -1,0 +1,76 @@
+{{- /*
+  The proxy: Envoy with the config and Lua filters from the ConfigMap.
+  checksum/config rolls the pods when the ConfigMap changes (its name is fixed).
+*/ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.k8s.name }}
+  labels:
+    {{- include "proxy.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.k8s.replicas | int }}
+  selector:
+    matchLabels:
+      {{- include "proxy.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "proxy.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.k8s.terminationGraceSeconds | int }}
+      containers:
+      - name: envoy
+        image: {{ .Values.image | quote }}
+        args:
+          - "-c"
+          - {{ printf "%s/envoy.yaml" .Values.configDir | quote }}
+        env:
+        # The Lua filters require their modules (dh_config, dh_headers) from the config dir.
+        - name: LUA_PATH
+          value: {{ printf "%s/?.lua;;" .Values.configDir | quote }}
+        ports:
+        - name: http
+          containerPort: {{ .Values.listenPort | int }}
+        - name: health
+          containerPort: {{ .Values.health.port | int }}
+        readinessProbe:
+          httpGet:
+            path: {{ .Values.health.path | quote }}
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: {{ .Values.health.path | quote }}
+            port: health
+          periodSeconds: 10
+          failureThreshold: 3
+        lifecycle:
+          preStop:
+            # Keep serving while the pod is removed from Service endpoints and gateways.
+            sleep:
+              seconds: {{ .Values.k8s.drainSeconds | int }}
+        resources:
+          {{- toYaml .Values.k8s.resources | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: config
+          mountPath: {{ .Values.configDir | quote }}
+      securityContext:
+        runAsUser: 1000
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: config
+        configMap:
+          name: {{ .Values.k8s.name }}-config

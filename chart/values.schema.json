@@ -1,0 +1,145 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DigitalHub proxy values",
+  "description": "Values of the DigitalHub proxy chart. See values.yaml for the meaning and default of each value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["proxyEndpoint", "publicScheme", "cors", "localDomain", "whitelistedHosts", "routeTimeout", "jwt", "core", "k8s", "image", "listenPort", "health", "configDir", "buffer", "debug"],
+  "definitions": {
+    "dnsName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+    },
+    "dnsLabel": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+    },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "absPath": { "type": "string", "pattern": "^/[^\\s\"]*$" }
+  },
+  "properties": {
+    "proxyEndpoint": {
+      "description": "Public host of the proxy, with an optional :port.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$"
+    },
+    "publicScheme": { "enum": ["http", "https"] },
+    "cors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exactOrigins", "prefixOrigins"],
+      "properties": {
+        "exactOrigins": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^https?://[a-z0-9.-]+(:[0-9]{1,5})?$" }
+        },
+        "prefixOrigins": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^https?://[a-z0-9.:-]*$" }
+        }
+      }
+    },
+    "localDomain": { "$ref": "#/definitions/dnsName" },
+    "whitelistedHosts": { "type": "array", "items": { "$ref": "#/definitions/dnsName" } },
+    "routeTimeout": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?s$" },
+    "jwt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issuer", "audience", "jwksPath"],
+      "properties": {
+        "issuer": { "type": "string", "pattern": "^https?://[^\\s\"]+$" },
+        "audience": { "type": "string", "minLength": 1, "pattern": "^[^\\s\"]+$", "not": { "const": "CHANGE_ME" } },
+        "jwksPath": { "$ref": "#/definitions/absPath" }
+      }
+    },
+    "core": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "port"],
+      "properties": {
+        "host": { "$ref": "#/definitions/dnsName" },
+        "port": { "$ref": "#/definitions/port" }
+      }
+    },
+    "k8s": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "replicas", "maxUnavailable", "drainSeconds", "terminationGraceSeconds", "expose", "ingress", "gateway", "resources"],
+      "properties": {
+        "name": { "type": "string", "maxLength": 56, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" },
+        "replicas": { "type": "integer", "minimum": 1 },
+        "maxUnavailable": { "type": "integer", "minimum": 0 },
+        "drainSeconds": { "type": "integer", "minimum": 0 },
+        "terminationGraceSeconds": { "type": "integer", "minimum": 1 },
+        "expose": { "enum": ["ingress", "gateway", "none"] },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["className", "tlsSecret", "annotations"],
+          "properties": {
+            "className": { "type": "string" },
+            "tlsSecret": { "type": "string" },
+            "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
+        "gateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "namespace"],
+          "properties": {
+            "name": { "type": "string" },
+            "namespace": { "type": "string" }
+          }
+        },
+        "resources": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "expose": { "const": "ingress" } } },
+          "then": { "properties": { "ingress": { "properties": { "className": { "$ref": "#/definitions/dnsName" } } } } }
+        },
+        {
+          "if": { "properties": { "expose": { "const": "gateway" } } },
+          "then": {
+            "properties": {
+              "gateway": {
+                "properties": {
+                  "name": { "$ref": "#/definitions/dnsName" },
+                  "namespace": { "$ref": "#/definitions/dnsLabel" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "image": {
+      "description": "Envoy image pinned as tag@sha256:digest.",
+      "type": "string",
+      "pattern": "^[^\\s@]+:[^\\s@]+@sha256:[a-f0-9]{64}$"
+    },
+    "listenPort": { "$ref": "#/definitions/port" },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "path"],
+      "properties": {
+        "port": { "$ref": "#/definitions/port" },
+        "path": { "$ref": "#/definitions/absPath" }
+      }
+    },
+    "configDir": { "$ref": "#/definitions/absPath" },
+    "buffer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxRequestBytes"],
+      "properties": {
+        "maxRequestBytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "debug": { "type": "boolean" }
+  }
+}

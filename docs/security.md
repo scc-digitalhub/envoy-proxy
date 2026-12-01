@@ -8,7 +8,7 @@ public issue.
 | Property | How |
 |---|---|
 | **Every proxied request is authenticated** | `jwt_authn` requires a valid core token (issuer, audience, signature from core's JWKS). The only exceptions are CORS preflights (answered by the proxy, never forwarded) and `/auth` (answered by the proxy itself). |
-| **Only platform services are reachable** | The host filter accepts `s-<name>` services in the platform namespace, and explicit `whitelisted_hosts`. No other namespace, no external host, no malformed host or port. |
+| **Only platform services are reachable** | The host filter accepts `s-<name>` services in the platform namespace, and explicit `whitelistedHosts`. No other namespace, no external host, no malformed host or port. |
 | **Credentials never reach workloads** | `dh_post`, the last filter before the upstream, removes `Authorization` and the `auth` cookie pair. |
 | **Identity can't be spoofed** | Client copies of `x-dh-*` identity and internal headers are removed at entry. `x-dh-user` is set only from the verified token. |
 | **Fail closed** | Any error in the Lua filters answers `500` instead of forwarding the request. |
