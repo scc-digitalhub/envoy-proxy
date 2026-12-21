@@ -89,6 +89,7 @@ free text.
 |---|---|---|
 | `disabled` | Tunnels are not enabled on this deployment | Show the message; don't retry |
 | `capacity` | The proxy has no capacity for another tunnel | Retry later |
+| `draining` | This proxy instance is shutting down | Retry after a short delay (about a second): another instance accepts the tunnel |
 | `target-unreachable` | Connection refused, nothing listening, or connect timeout | Show the message: the service may not be running, or the port is wrong |
 | (absent) | The response came from somewhere else on the path (front end, proxy) | Retry later, or report |
 
@@ -142,7 +143,7 @@ seconds for the answer, then closes the connection.
 | Code | Sent by | Meaning |
 |---|---|---|
 | 1000 | either | Normal end: the target (or the local application) closed its connection |
-| 1001 | proxy | The proxy instance is restarting or draining. A new tunnel can be opened at once |
+| 1001 | proxy | The proxy instance is restarting or draining. A new tunnel can be opened at once; if it gets `503` with `X-DH-Tunnel-Error: draining`, retry after a short delay |
 | 1003 | either | A text message was received |
 | 1009 | either | A message exceeded the size limit |
 | 1011 | proxy | Internal error in the proxy |
@@ -160,7 +161,9 @@ Read the code from the receiving side: some libraries report a `1000` or
 
 **Proxy upgrades end open sessions.** Every restart of a proxy instance, for
 an upgrade or a configuration change, closes its tunnels with `1001` within a
-few seconds.
+few seconds. Until the instance stops, a new tunnel sent to it gets `503` with
+`X-DH-Tunnel-Error: draining`; retried after a short delay, it reaches another
+instance.
 
 **Half-close is not supported.** When either TCP side closes, the whole
 session ends, and data still travelling in the other direction is discarded.
