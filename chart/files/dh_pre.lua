@@ -69,6 +69,12 @@ function DH.configure(config, headers)
         -- (used to match requests and as the cookie Domain).
         proxy_endpoint = endpoint,
         proxy_host = (string.gsub(endpoint, ":%d+$", "")),
+        -- Public port: the endpoint's explicit port (nil if none), and the
+        -- scheme's default port (used when there is no explicit one).
+        endpoint_port = string.match(endpoint, ":(%d+)$"),
+        scheme_port = scheme == "https" and "443" or "80",
+        -- Forwarded headers removed before upstream (dh_pre sets the others).
+        forwarded_strip = headers.forwarded_strip,
         -- CORS origins allowed on the /auth direct response (same lists as the cors filter).
         cors_exact_origins = list("cors_exact_origins"),
         cors_origin_prefixes = list("cors_origin_prefixes"),
@@ -96,7 +102,9 @@ DH.REQUEST_HEADERS = {
     "authorization", "cookie", "origin", "content-type", "content-length",
     "access-control-request-method",
     "x-proxy-url", "x-proxy-host", "x-proxy-port", "x-proxy-method",
+    "x-proxy-forwarded-host",
     "x-dh-test-panic",
+    "x-forwarded-host",
 }
 
 -- Methods x-proxy-method may set.
@@ -229,6 +237,57 @@ function DH.cors_allowed(origin, cfg)
         end
     end
     return false
+end
+
+-- Public origins, for the forwarded headers. Each returns host, scheme, port:
+-- host carries the port only when it is explicit.
+
+-- The origin a request was received on, from its :authority. On the proxy
+-- host and its subdomains the port is the public endpoint's (none in the host
+-- if the endpoint has none). On any other host the port is kept if it is a
+-- valid port. The port defaults to the public scheme's.
+function DH.request_origin(authority, cfg)
+    local host, port = string.match(authority, "^([^:]+):?(.*)$")
+    local suffix = "." .. cfg.proxy_host
+    if host == cfg.proxy_host or (#host > #suffix and string.sub(host, -#suffix) == suffix) then
+        port = cfg.endpoint_port
+    elseif not DH.valid_port(port) then
+        port = nil
+    end
+    if port == nil then
+        return host, cfg.public_scheme, cfg.scheme_port
+    end
+    return host .. ":" .. port, cfg.public_scheme, port
+end
+
+-- The public origin of a service target (<host>[:<port>]): its subdomain
+-- <svc>--<port>.<proxyEndpoint>, as in the /auth redirect. <svc> is the
+-- target's first DNS label; the port defaults to 80.
+function DH.service_origin(target, cfg)
+    local base = string.match(target, "^([^.:]+)")
+    local port = string.match(target, ":(%d+)$") or "80"
+    return base .. "--" .. port .. "." .. cfg.proxy_endpoint, cfg.public_scheme,
+        cfg.endpoint_port or cfg.scheme_port
+end
+
+-- Loopback hosts a local client (e.g. a CLI port-forward) may declare.
+local LOOPBACK_HOSTS = { ["localhost"] = true, ["127.0.0.1"] = true, ["[::1]"] = true }
+
+-- The loopback origin a local client declares, from one header value: a
+-- loopback host with an optional valid port. A local forward serves plain
+-- http, so the scheme is always http. Returns nil for anything else.
+function DH.loopback_origin(value)
+    if value == nil then
+        return nil
+    end
+    local host, port = string.match(value, "^(.-):(%d+)$")
+    if host == nil then
+        host = value
+    end
+    if not LOOPBACK_HOSTS[host] or (port ~= nil and not DH.valid_port(port)) then
+        return nil
+    end
+    return value, "http", port or "80"
 end
 
 local function is_form_with_body(req)
@@ -426,6 +485,10 @@ function DH.decide(req, cfg)
         return respond("303", resp_headers, "")
     end
 
+    -- Explicit target modes set the target (and whether a loopback origin
+    -- may be declared) for the forwarded headers.
+    local fwd_target, fwd_loopback = nil, false
+
     if proxy_url ~= nil then
         -- Browser mode: full URL
         log("process full URL request: " .. proxy_url)
@@ -442,6 +505,7 @@ function DH.decide(req, cfg)
         op("replace", "host", upstream_host)
         op("replace", ":scheme", "http")
         op("replace", ":path", upstream_path)
+        fwd_target = upstream_host
     elseif proxy_host ~= nil then
         -- Browser mode: explicit host override; x-proxy-port applies when the host has no port.
         log("process explicit host request: " .. proxy_host)
@@ -461,6 +525,8 @@ function DH.decide(req, cfg)
         op("replace", ":authority", upstream)
         op("replace", "host", upstream)
         op("replace", ":scheme", "http")
+        fwd_target = upstream
+        fwd_loopback = true
     else
         -- Native forward proxy mode
         log("process native forward proxy")
@@ -507,6 +573,34 @@ function DH.decide(req, cfg)
     op("remove", "x-proxy-host")
     op("remove", "x-proxy-port")
     op("remove", "x-proxy-method")
+    op("remove", "x-proxy-forwarded-host")
+
+    -- Forwarded headers: the public origin of the service as the client
+    -- reaches it, so workloads can build their public URLs:
+    --   explicit target: a loopback origin declared by a local client
+    --                    (x-proxy-host only), else the service's subdomain;
+    --   otherwise:       the host the request was received on.
+    -- The client declares its loopback origin in x-proxy-forwarded-host, which
+    -- front ends leave alone; when that header is present it alone decides,
+    -- otherwise x-forwarded-host is evaluated (front ends may overwrite it).
+    -- Always set by the proxy, replacing any value received; the other
+    -- forwarded headers are removed.
+    local fwd_host, fwd_proto, fwd_port
+    if fwd_loopback then
+        local declared = hdr(req, "x-proxy-forwarded-host") or hdr(req, "x-forwarded-host")
+        fwd_host, fwd_proto, fwd_port = DH.loopback_origin(declared)
+    end
+    if fwd_host == nil and fwd_target ~= nil then
+        fwd_host, fwd_proto, fwd_port = DH.service_origin(fwd_target, cfg)
+    elseif fwd_host == nil then
+        fwd_host, fwd_proto, fwd_port = DH.request_origin(authority, cfg)
+    end
+    for _, name in ipairs(cfg.forwarded_strip) do
+        op("remove", name)
+    end
+    op("replace", "x-forwarded-host", fwd_host)
+    op("replace", "x-forwarded-proto", fwd_proto)
+    op("replace", "x-forwarded-port", fwd_port)
 
     return action
 end

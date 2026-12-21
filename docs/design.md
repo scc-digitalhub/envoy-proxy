@@ -27,7 +27,7 @@ is not implemented yet (see [Not yet](#not-yet)).
 | Open a service in the browser, embedded in the console | Console (`embed`) | The console first calls `POST /auth` (`authorize`), which sets the login cookie. The iframe then loads `https://<svc>--<port>.<proxyEndpoint>/…`, and the cookie authenticates it. |
 | Open a service in a new tab | Console (`openNew`), `dhcli proxy` | A form `POST /auth` with the token and the service URL. The proxy sets the cookie and redirects (303) the browser to the service subdomain. |
 | Call a service API from the console | Console HTTP client | `fetch` to `<proxyEndpoint>` with `X-Proxy-Host: <svc>:<port>` and `Authorization: Bearer <token>`. |
-| Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxyEndpoint>` with `X-Proxy-Host` and the bearer token. |
+| Forward a service to the user's machine | `dhcli port-forward` | A local reverse proxy that sends every request to `<proxyEndpoint>` with `X-Proxy-Host` and the bearer token. It may declare its local origin (`X-Proxy-Forwarded-Host` and `X-Forwarded-Host`, both `localhost:<port>`) so the workload builds URLs that work on the user's machine (`http://localhost:<port>`). |
 | WebSockets (notebook kernels, terminals, live apps) | Browser, through any of the above | Upgraded on the same routes. Open as long as data flows. |
 | Streamed responses (Server-Sent Events, chunked, LLM completion APIs) | Any HTTP client | Passed through unbuffered, with no total time limit by default. |
 | In-cluster style names | Any HTTP client | `Host: <svc>.<localDomain>[:port]` ("native" mode), when the front end routes those hostnames. |
@@ -111,6 +111,7 @@ A request reaching a workload has:
 
 - **removed:** `Authorization`, the `auth` cookie pair (other cookies are untouched), the proxy control headers (`x-proxy-*`) and the proxy's internal headers;
 - **added:** `x-dh-user`, the authenticated user name;
+- **set by the proxy:** `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Port`, the public origin of the service as the client reaches it: `https://<svc>--<port>.<proxyEndpoint>` for browsers and the console (also when the console calls a service with `X-Proxy-Host`), the host the request was received on in native mode, and `http://localhost:<port>` when a local client such as a CLI port-forward declares that loopback origin. Any other value received is replaced, and `Forwarded` and `X-Forwarded-Prefix` are removed, so workloads build their public URLs from these three only;
 - **rewritten:** `Host` / `:authority` set to the upstream (`<svc>[:port]`), and the method if the client asked for an override (`X-Proxy-Method`).
 
 The exact list of headers the proxy handles lives in one file,
@@ -128,7 +129,7 @@ The proxy currently authenticates users but does not authorize them per
 service: any user with a valid core token can reach any DigitalHub service in
 the namespace. The planned evolution, in order:
 
-1. **Raw TCP tunnels** (SSH, databases) through the same HTTPS entry point, under the same security model. Protocol draft: [tunnel-protocol.md](tunnel-protocol.md).
+1. **TCP tunnels** (SSH, databases), carried over WebSocket through the same HTTPS entry point, under the same security model. Protocol draft: [tunnel-protocol.md](tunnel-protocol.md).
 2. **Per-user authorization decided by core:** the proxy asks core, with the user's token, whether the user may reach the target, and caches the answer.
 3. **Proxy-only tokens:** core exchanges the user's token (RFC 8693) for a short-lived token valid only at the proxy. The login cookie then no longer holds a full core token.
 

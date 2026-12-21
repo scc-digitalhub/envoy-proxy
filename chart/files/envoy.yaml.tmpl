@@ -81,6 +81,11 @@ static_resources:
                 dhcore:
                   issuer: {{ .Values.jwt.issuer | quote }}
                   audiences: [{{ .Values.jwt.audience | quote }}]
+                  # The token is read from the Authorization header only (dh_pre
+                  # copies the auth cookie into it); no other location.
+                  from_headers:
+                  - name: "Authorization"
+                    value_prefix: "Bearer "
                   remote_jwks:
                     http_uri:
                       uri: {{ printf "http://%s:%d%s" .Values.core.host (.Values.core.port | int) .Values.jwt.jwksPath | quote }}

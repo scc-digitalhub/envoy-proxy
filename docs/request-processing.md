@@ -57,8 +57,10 @@ Evaluated in order:
 | CONNECT | required (defence in depth: `dh_pre` already answers 405) |
 | everything else | required |
 
-The token comes from the `Authorization: Bearer` header. Browsers have only
-the `auth` cookie, so `dh_pre` copies it into `Authorization` first. The
+The token comes from the `Authorization: Bearer` header, and only from there
+(the provider's `from_headers`; no query parameter or other location).
+Browsers have only the `auth` cookie, so `dh_pre` copies it into
+`Authorization` first. The
 `Authorization` header (forwarded or not, see `jwt_authn` `forward: false`)
 never reaches the upstream: `dh_post` removes it anyway.
 
@@ -109,7 +111,17 @@ In order:
 
    The target must pass the [host filter](#host-filter), otherwise `403 Forbidden upstream host`. On success, `:authority` and `host` are set to the target and `:scheme` to `http` (and `:path` in URL mode).
 8. **Method override** applied (`:method`).
-9. **Control headers removed**: `x-proxy-url`, `x-proxy-host`, `x-proxy-port`, `x-proxy-method`.
+9. **Control headers removed**: `x-proxy-url`, `x-proxy-host`, `x-proxy-port`, `x-proxy-method`, `x-proxy-forwarded-host`.
+10. **Forwarded headers**: they describe the public origin of the service, as the client reaches it.
+    - Removed: `forwarded`, `x-forwarded-prefix`.
+    - Set, replacing any value received, to the first origin that applies:
+      1. **Loopback origin** (`X-Proxy-Host` mode only): a local client, such as a CLI port-forward, declares where the user is browsing, in `x-proxy-forwarded-host` and `x-forwarded-host` (same value, `<host>[:<port>]`). `x-proxy-forwarded-host` decides when present: front ends leave it alone, while they may overwrite `x-forwarded-host`. Without it, `x-forwarded-host` is evaluated. Kept only if the host is `localhost`, `127.0.0.1` or `[::1]`, with an optional valid port. The scheme is always `http` (a local forward serves plain http; `x-forwarded-proto` is not read), and the port defaults to 80.
+      2. **Service subdomain** (`X-Proxy-Host` and `X-Proxy-URL` modes): `<svc>--<port>.<proxyEndpoint>`, as in the `/auth` redirect (`<svc>` is the target's first DNS label, the port defaults to 80), with `publicScheme` and the endpoint's port.
+      3. **Received host** (subdomain and native modes): the host part of `:authority`. On the proxy host and its subdomains, the port is the one in `proxyEndpoint`, if it has one (none otherwise), whatever port the request carried. On any other host (native mode), the port is kept if it is a valid port. The scheme is `publicScheme`.
+
+      `x-forwarded-host` is the origin's host (with its port, when explicit), `x-forwarded-proto` its scheme, and `x-forwarded-port` its port (the default port of the scheme when none is explicit: 443 or 80).
+
+    The values workloads receive always come from `dh_pre`. Envoy sets `x-forwarded-proto` on arrival when it is missing, and `dh_pre` replaces it; it adds no `x-forwarded-host` (the host rewrite happens in Lua, not in a route's `host_rewrite`). The lists are in `chart/files/dh_headers.lua` (`forwarded`, `forwarded_strip`).
 
 ### Host filter
 

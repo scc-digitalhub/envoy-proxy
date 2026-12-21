@@ -11,7 +11,9 @@ return {
     auth_cookie = "auth",
 
     -- Proxy control headers: consumed by dh_pre, stripped before upstream by dh_post.
-    proxy_control = { "x-proxy-url", "x-proxy-host", "x-proxy-port", "x-proxy-method" },
+    -- x-proxy-forwarded-host: the loopback origin a local client declares
+    -- (x-proxy-host mode); it takes priority over x-forwarded-host.
+    proxy_control = { "x-proxy-url", "x-proxy-host", "x-proxy-port", "x-proxy-method", "x-proxy-forwarded-host" },
 
     -- Internal headers: reserved for the proxy's own use (only the test hook is
     -- used today). Client copies stripped by dh_pre at entry; stripped before
@@ -23,4 +25,12 @@ return {
     -- verified JWT; x-dh-project and x-dh-run are reserved for per-user
     -- authorization.
     identity = { "x-dh-user", "x-dh-project", "x-dh-run" },
+
+    -- Forwarded headers: set by dh_pre on every routed request (the public
+    -- host, scheme and port the client asked for), replacing any value received.
+    forwarded = { "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port" },
+
+    -- Other forwarded headers that describe the public URL: removed by dh_pre
+    -- on every routed request, so only the ones above describe it.
+    forwarded_strip = { "forwarded", "x-forwarded-prefix" },
 }

@@ -290,6 +290,7 @@ func TestEnvoyConfig(t *testing.T) {
 		`filename: "/etc/envoy/dh_pre.lua"`,
 		`issuer: "http://fake-core:8080"`,
 		`audiences: ["test-platform"]`,
+		"from_headers:\n                  - name: \"Authorization\"\n                    value_prefix: \"Bearer \"",
 		`uri: "http://fake-core:8080/auth/jwks"`,
 		`regex: "^proxy\\.test(:[0-9]+)?$"`,
 		`- prefix: "http://localhost:"`,

@@ -26,16 +26,36 @@ var removes = [][]string{
 	{"remove", "x-proxy-host"},
 	{"remove", "x-proxy-port"},
 	{"remove", "x-proxy-method"},
+	{"remove", "x-proxy-forwarded-host"},
 }
 
-func rewrite(authority string, extra ...[]string) [][]string {
+// forwarded: the ops that end every routed request, for public host and port.
+func forwarded(host, port string) [][]string {
+	return [][]string{
+		{"remove", "forwarded"},
+		{"remove", "x-forwarded-prefix"},
+		{"replace", "x-forwarded-host", host},
+		{"replace", "x-forwarded-proto", "https"},
+		{"replace", "x-forwarded-port", port},
+	}
+}
+
+// rewrite: the ops for a request received on the public host from (test
+// endpoint: no explicit port, so 443) and routed to authority.
+func rewrite(from, authority string, extra ...[]string) [][]string {
 	ops := [][]string{
 		{"replace", ":authority", authority},
 		{"replace", "host", authority},
 		{"replace", ":scheme", "http"},
 	}
 	ops = append(ops, extra...)
-	return append(ops, removes...)
+	ops = append(ops, removes...)
+	return append(ops, forwarded(from, "443")...)
+}
+
+// native: the ops for a request routed to its own Host (public host and port).
+func native(host, port string) [][]string {
+	return append(append([][]string{}, removes...), forwarded(host, port)...)
 }
 
 func wantOps(t *testing.T, a Action, want [][]string) {
@@ -71,9 +91,9 @@ func want403(t *testing.T, a Action) {
 
 func TestSubdomainMode(t *testing.T) {
 	L := newState(t)
-	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test"), nil), rewrite("s-echo-http"))
-	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http--8080.proxy.test"), nil), rewrite("s-echo-http:8080"))
-	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test:443"), nil), rewrite("s-echo-http"))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test"), nil), rewrite("s-echo-http.proxy.test", "s-echo-http"))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http--8080.proxy.test"), nil), rewrite("s-echo-http--8080.proxy.test", "s-echo-http:8080"))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test:443"), nil), rewrite("s-echo-http.proxy.test", "s-echo-http"))
 	want403(t, mustDecide(t, L, with(base, ":authority", "forbidden.proxy.test"), nil))
 	want403(t, mustDecide(t, L, with(base, ":authority", "forbidden--22.proxy.test"), nil))
 }
@@ -81,20 +101,20 @@ func TestSubdomainMode(t *testing.T) {
 func TestExplicitHostMode(t *testing.T) {
 	L := newState(t)
 	h := with(base, ":authority", "proxy.test", "x-proxy-host", "s-echo-http:8080")
-	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http:8080"))
+	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http--8080.proxy.test", "s-echo-http:8080"))
 	want403(t, mustDecide(t, L, with(h, "x-proxy-host", "forbidden"), nil))
 	// x-proxy-port applies when the host has no port.
 	a := mustDecide(t, L, with(h, "x-proxy-host", "s-echo-http", "x-proxy-port", "9000"), nil)
-	wantOps(t, a, rewrite("s-echo-http:9000"))
+	wantOps(t, a, rewrite("s-echo-http--9000.proxy.test", "s-echo-http:9000"))
 }
 
 func TestFullURLMode(t *testing.T) {
 	L := newState(t)
 	h := with(base, ":authority", "proxy.test", "x-proxy-url", "http://s-echo-http/x?y=1")
-	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http", []string{"replace", ":path", "/x?y=1"}))
+	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http--80.proxy.test", "s-echo-http", []string{"replace", ":path", "/x?y=1"}))
 
 	h2 := with(h, "x-proxy-url", "http://s-echo-http:8080")
-	wantOps(t, mustDecide(t, L, h2, nil), rewrite("s-echo-http:8080", []string{"replace", ":path", "/"}))
+	wantOps(t, mustDecide(t, L, h2, nil), rewrite("s-echo-http--8080.proxy.test", "s-echo-http:8080", []string{"replace", ":path", "/"}))
 
 	// Only http:// URLs are understood.
 	want403(t, mustDecide(t, L, with(h, "x-proxy-url", "https://s-echo-http/"), nil))
@@ -102,21 +122,76 @@ func TestFullURLMode(t *testing.T) {
 
 	// x-proxy-url wins over x-proxy-host.
 	h3 := with(h, "x-proxy-host", "forbidden")
-	wantOps(t, mustDecide(t, L, h3, nil), rewrite("s-echo-http", []string{"replace", ":path", "/x?y=1"}))
+	wantOps(t, mustDecide(t, L, h3, nil), rewrite("s-echo-http--80.proxy.test", "s-echo-http", []string{"replace", ":path", "/x?y=1"}))
 }
 
 func TestNativeMode(t *testing.T) {
 	L := newState(t)
-	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.test-ns:8080"), nil), removes)
-	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http"), nil), removes)
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.test-ns:8080"), nil), native("s-echo-http.test-ns:8080", "8080"))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http"), nil), native("s-echo-http", "443"))
 	want403(t, mustDecide(t, L, with(base, ":authority", "example.com"), nil))
 	want403(t, mustDecide(t, L, with(base, ":authority", "proxy.test"), nil))
+}
+
+// A local client may declare a loopback origin (always http), in x-proxy-host
+// mode only: in x-proxy-forwarded-host, which wins when present, or in
+// x-forwarded-host. Any other declared origin is replaced by the service's
+// subdomain; x-forwarded-proto is never read.
+func TestForwardedLoopbackOrigin(t *testing.T) {
+	L := newState(t)
+	h := with(base, ":authority", "proxy.test", "x-proxy-host", "s-echo-http:8080")
+	svc := []string{"s-echo-http--8080.proxy.test", "https", "443"}
+	local := []string{"localhost:5000", "http", "5000"}
+	tests := []struct {
+		name    string
+		headers map[string]string
+		want    []string // x-forwarded-host, -proto, -port
+	}{
+		{"localhost", with(h, "x-forwarded-host", "localhost:5000", "x-forwarded-proto", "http"), local},
+		{"ipv4", with(h, "x-forwarded-host", "127.0.0.1:5000", "x-forwarded-proto", "http"), []string{"127.0.0.1:5000", "http", "5000"}},
+		{"ipv6", with(h, "x-forwarded-host", "[::1]:5000", "x-forwarded-proto", "http"), []string{"[::1]:5000", "http", "5000"}},
+		{"no port", with(h, "x-forwarded-host", "localhost", "x-forwarded-proto", "http"), []string{"localhost", "http", "80"}},
+		{"none declared", h, svc},
+		{"proto https ignored", with(h, "x-forwarded-host", "localhost:5000", "x-forwarded-proto", "https"), local},
+		{"no proto", with(h, "x-forwarded-host", "localhost:5000"), local},
+		{"own header", with(h, "x-proxy-forwarded-host", "localhost:5000"), local},
+		{"own header wins", with(h, "x-proxy-forwarded-host", "127.0.0.1:6000", "x-forwarded-host", "localhost:5000"),
+			[]string{"127.0.0.1:6000", "http", "6000"}},
+		{"own header behind a front end", with(h, "x-proxy-forwarded-host", "localhost:5000",
+			"x-forwarded-host", "proxy.test", "x-forwarded-proto", "https"), local},
+		{"own header decides when invalid", with(h, "x-proxy-forwarded-host", "example.com", "x-forwarded-host", "localhost:5000"), svc},
+		{"own header in url mode", with(base, ":authority", "proxy.test", "x-proxy-url", "http://s-echo-http:8080/",
+			"x-proxy-forwarded-host", "localhost:5000"), svc},
+		{"other host", with(h, "x-forwarded-host", "example.com", "x-forwarded-proto", "http"), svc},
+		{"loopback prefix", with(h, "x-forwarded-host", "localhost.example.com:80", "x-forwarded-proto", "http"), svc},
+		{"invalid port", with(h, "x-forwarded-host", "localhost:99999", "x-forwarded-proto", "http"), svc},
+		{"empty port", with(h, "x-forwarded-host", "localhost:", "x-forwarded-proto", "http"), svc},
+		{"url mode", with(base, ":authority", "proxy.test", "x-proxy-url", "http://s-echo-http:8080/",
+			"x-forwarded-host", "localhost:5000", "x-forwarded-proto", "http"), svc},
+		{"subdomain mode", with(base, ":authority", "s-echo-http--8080.proxy.test",
+			"x-forwarded-host", "localhost:5000", "x-forwarded-proto", "http"), svc},
+		{"native mode", with(base, ":authority", "s-echo-http.test-ns:8080",
+			"x-forwarded-host", "localhost:5000", "x-forwarded-proto", "http"), []string{"s-echo-http.test-ns:8080", "https", "8080"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ops := mustDecide(t, L, tt.headers, nil).Ops
+			want := [][]string{
+				{"replace", "x-forwarded-host", tt.want[0]},
+				{"replace", "x-forwarded-proto", tt.want[1]},
+				{"replace", "x-forwarded-port", tt.want[2]},
+			}
+			if len(ops) < 3 || !reflect.DeepEqual(ops[len(ops)-3:], want) {
+				t.Fatalf("ops:\n%s\nwant last:\n%s", fmtOps(ops), fmtOps(want))
+			}
+		})
+	}
 }
 
 func TestMethodOverride(t *testing.T) {
 	L := newState(t)
 	a := mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test", "x-proxy-method", "PUT"), nil)
-	wantOps(t, a, rewrite("s-echo-http", []string{"replace", ":method", "PUT"}))
+	wantOps(t, a, rewrite("s-echo-http.proxy.test", "s-echo-http", []string{"replace", ":method", "PUT"}))
 }
 
 func TestCookieInjection(t *testing.T) {
@@ -124,14 +199,14 @@ func TestCookieInjection(t *testing.T) {
 	h := with(base, ":authority", "s-echo-http.proxy.test", "authorization", "-")
 
 	a := mustDecide(t, L, with(h, "cookie", "a=1; auth=tok2"), nil)
-	wantOps(t, a, append([][]string{{"add", "authorization", "Bearer tok2"}}, rewrite("s-echo-http")...))
+	wantOps(t, a, append([][]string{{"add", "authorization", "Bearer tok2"}}, rewrite("s-echo-http.proxy.test", "s-echo-http")...))
 
 	// An Authorization header wins over the cookie.
 	a = mustDecide(t, L, with(h, "authorization", "Bearer hdr", "cookie", "auth=tok2"), nil)
-	wantOps(t, a, rewrite("s-echo-http"))
+	wantOps(t, a, rewrite("s-echo-http.proxy.test", "s-echo-http"))
 
 	// No cookie, no header: nothing injected (jwt_authn will answer 401).
-	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http"))
+	wantOps(t, mustDecide(t, L, h, nil), rewrite("s-echo-http.proxy.test", "s-echo-http"))
 
 	// the cookie name is matched exactly.
 	a = mustDecide(t, L, with(h, "cookie", "oauth=junk; auth=tok"), nil)
@@ -151,7 +226,7 @@ func TestOptions(t *testing.T) {
 	want403(t, mustDecide(t, L, with(pre, "origin", "-"), nil))
 	want403(t, mustDecide(t, L, with(pre, "access-control-request-method", "-"), nil))
 	want403(t, mustDecide(t, L, with(pre, ":authority", "dev-platform-core.test-ns:8080", "origin", "-"), nil))
-	wantOps(t, mustDecide(t, L, with(pre, ":authority", "s-echo-http.proxy.test", "origin", "-"), nil), rewrite("s-echo-http"))
+	wantOps(t, mustDecide(t, L, with(pre, ":authority", "s-echo-http.proxy.test", "origin", "-"), nil), rewrite("s-echo-http.proxy.test", "s-echo-http"))
 	// x-proxy-method can't turn a request into OPTIONS (or anything but plain methods).
 	for _, m := range []string{"OPTIONS", "connect", "TRACE", "FOO"} {
 		r := wantRespond(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test", "x-proxy-method", m), nil), "400")
@@ -353,7 +428,7 @@ func TestAuthEndpointMatching(t *testing.T) {
 	}
 	// /auth on a workload host is plain routing, not the auth endpoint.
 	a := mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test", ":path", "/auth"), nil)
-	wantOps(t, a, rewrite("s-echo-http"))
+	wantOps(t, a, rewrite("s-echo-http.proxy.test", "s-echo-http"))
 	// /authx on the proxy host is not the auth endpoint either.
 	want403(t, mustDecide(t, L, authReq(":path", "/authx", "x-proxy-url", "-"), nil))
 }
