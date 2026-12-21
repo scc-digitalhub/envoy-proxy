@@ -47,6 +47,7 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 | `envs/` | `example.yaml` (required values only; operators copy it to `envs/<env>.yaml`) and `test.yaml` (test suite). Other env files are personal and gitignored. |
 | `test/` | Tests only: Lua unit tests (`test/lua`, with an Envoy handle mock and the tests' `dh_config.lua`), checks on the rendered output (`test/render`), shared vectors (`test/vectors`: `hosts.json` for the host filter, `targets.json` for tunnel targets; Lua and Go run the same files). Go unit tests stay next to their package. No reference or golden data. |
 | `internal/hostpolicy` | The host filter and the tunnel target parsing in Go, mirroring `dh_pre.lua`; tested against `test/vectors`. |
+| `internal/tunnel`, `cmd/tunnel-gateway` | The tunnel gateway (server side of [docs/tunnel-protocol.md](docs/tunnel-protocol.md)): a sidecar on `127.0.0.1`, configured from the environment; its `Dockerfile` (`make image`). |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/`. Not a renderer. |
 | `.github/workflows/` | `ci.yaml` (`make check`, `make validate`, dry-run package on pull requests and `main`) and `release.yaml` (publishes the chart to GHCR on a `v<version>` tag; see docs/implementation.md, Releases). Actions pinned by commit SHA. |
 | `build/<env>/` | Generated and gitignored: `manifests.yaml` (`helm template`) and `config/` (the ConfigMap's files). |

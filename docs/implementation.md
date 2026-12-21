@@ -53,6 +53,14 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - `proxyEndpoint` may carry a port. It is kept in redirects and stripped wherever a bare host is needed.
 - So the browser flow works over a plain `kubectl port-forward`.
 
+**The tunnel gateway is a small Go sidecar** (`cmd/tunnel-gateway`, `internal/tunnel`; protocol in [tunnel-protocol.md](tunnel-protocol.md)). Not deployed by the chart yet.
+- Envoy carries the WebSocket to it as an ordinary upgrade; the gateway opens the TCP connection to the target and copies bytes between the two. A Wasm filter can't open that connection, and the session logic (keepalive, the close at the token's expiry) doesn't fit a filter.
+- A separate container next to Envoy, listening on `127.0.0.1` only: just Envoy can reach it, so it can trust the identity headers Envoy sets without network policies or shared secrets. The Envoy image stays the stock one, pinned by digest; the gateway has its own small image (distroless, non-root, base images pinned by digest).
+- It re-checks the target with the same rules as `dh_pre` (`internal/hostpolicy`, shared vectors), and dials before accepting the upgrade, so a `101` means the target is connected.
+- `github.com/gorilla/websocket`: control frames are in our hands. Pings and pongs are written without a deadline, so behind data held up by flow control they wait instead of failing, and a slow reader never ends a session.
+- Bounded resources: fixed 32 KiB buffers per direction, a 32 KiB read limit, no queue between the two directions (backpressure instead of memory), a total session limit.
+- Shutdown: on SIGTERM it refuses new tunnels (`draining`), closes its sessions with `1001`, and keeps answering until Envoy's own drain window ends.
+
 ## Configuration and build
 
 **One Helm chart; nothing deployed is hardcoded.**

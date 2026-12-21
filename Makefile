@@ -9,8 +9,11 @@
 HELM ?= helm
 # Every envs/<env>.yaml except the example.
 ENVS := $(filter-out example,$(basename $(notdir $(wildcard envs/*.yaml))))
+# Tunnel gateway image built by `make image` (local architecture). Releases
+# build and push it for linux/amd64 and linux/arm64.
+GATEWAY_IMAGE ?= ghcr.io/scc-digitalhub/tunnel-gateway:latest
 
-.PHONY: all render lint validate test check
+.PHONY: all render lint validate test check image
 
 all: check
 
@@ -49,8 +52,13 @@ validate: render
 test:
 	go test -count=1 ./test/lua
 
+## image: build the tunnel gateway image for the local architecture (needs
+## Docker); for a kind cluster: kind load docker-image $(GATEWAY_IMAGE)
+image:
+	docker build -f cmd/tunnel-gateway/Dockerfile -t $(GATEWAY_IMAGE) .
+
 ## check: lint + render every env + go vet + all tests (rendered-output checks,
-## Lua unit tests). Needs Go and Helm; no Docker or kubectl.
+## Lua unit tests, Go packages). Needs Go and Helm; no Docker or kubectl.
 check: lint render
 	go vet ./...
 	go test -count=1 ./...

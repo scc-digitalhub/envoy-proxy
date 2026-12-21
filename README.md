@@ -189,6 +189,7 @@ make lint                # helm lint --strict with every environment's values
 make test                # Lua unit tests only (Go only: no Helm, no render)
 make check               # lint + render every env + go vet + all tests (no Docker or kubectl)
 make validate            # optional: validate the rendered Envoy config with the env's Envoy image (Docker)
+make image               # optional: build the tunnel gateway image for the local architecture (Docker)
 ```
 
 Run `make check` before shipping: it checks your environment together with
@@ -270,6 +271,7 @@ Things to know:
 | `test/` | Lua unit tests (run with gopher-lua) and checks on the rendered output |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/` (used by `make render`) |
 | `internal/hostpolicy` | Host filter and tunnel target parsing in Go (for the tunnel gateway) |
+| `internal/tunnel`, `cmd/tunnel-gateway` | The tunnel gateway and its image (`make image`); not deployed by the chart yet |
 | `.github/workflows/` | CI (`make check`, `make validate` on every pull request) and the release, published by a `v<version>` tag |
 | [docs/](docs/README.md) | Design, request processing, implementation choices, security |
 | [AGENTS.md](AGENTS.md) | Rules for contributors (and coding agents) |

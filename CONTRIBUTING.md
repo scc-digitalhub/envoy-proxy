@@ -32,6 +32,7 @@ Requirements: `make`, Go 1.26+ and Helm ≥ 4.3. Docker and `kubectl` are option
 make test         # Lua unit tests only (Go only)
 make check        # helm lint, render every environment, go vet, all tests (no Docker or kubectl)
 make validate     # optional: validate the rendered Envoy config with the pinned Envoy image (Docker)
+make image        # optional: build the tunnel gateway image (Docker)
 ```
 
 To try a change on a local cluster, see
