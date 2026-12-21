@@ -56,7 +56,26 @@ To try a change on a local cluster, see
 ## Pull requests
 
 - One focused change per pull request.
-- `make check` passes. Say whether you also ran `make validate`.
+- `make check` passes. CI runs `make check` and `make validate` on every pull request.
 - Describe the change in terms of behaviour and configuration, and point out anything operators must do when upgrading.
+
+## Releases (maintainers)
+
+A release is a tag; the release workflow does the rest (see
+[Releases](docs/implementation.md#releases) for the rules and the versioning policy).
+
+1. Open a pull request that sets the new `version` in `chart/Chart.yaml` (and `appVersion` if the Envoy release changed). Put any upgrade step for operators in its description.
+2. Merge it into `main`.
+3. Tag the merged commit and push the tag:
+
+   ```sh
+   git tag -s v<version> -m "v<version>" <commit>
+   git push origin v<version>
+   ```
+
+4. Follow the `Release` workflow run. It checks the tag against the chart version, that the commit is on `main`, `make check`, `make validate` and that the version isn't published yet; then it pushes the chart to `oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy` and creates the GitHub Release.
+5. Add the upgrade steps to the release notes if the change needs any.
+
+If a check fails, nothing is published: fix it on `main`, then move the tag (or tag a new version). A published version is never replaced; a fix is a new version.
 
 Coding agents working in this repository follow [AGENTS.md](AGENTS.md).

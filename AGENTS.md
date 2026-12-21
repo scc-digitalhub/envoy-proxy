@@ -47,6 +47,7 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 | `envs/` | `example.yaml` (required values only; operators copy it to `envs/<env>.yaml`) and `test.yaml` (test suite). Other env files are personal and gitignored. |
 | `test/` | Tests only: Lua unit tests (`test/lua`, with an Envoy handle mock and the tests' `dh_config.lua`), checks on the rendered output (`test/render`), host vectors (`test/vectors`). Go unit tests of future Go packages stay next to their package. No reference or golden data. |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/`. Not a renderer. |
+| `.github/workflows/` | `ci.yaml` (`make check`, `make validate`, dry-run package on pull requests and `main`) and `release.yaml` (publishes the chart to GHCR on a `v<version>` tag; see docs/implementation.md, Releases). Actions pinned by commit SHA. |
 | `build/<env>/` | Generated and gitignored: `manifests.yaml` (`helm template`) and `config/` (the ConfigMap's files). |
 
 **If it's built, nothing in it is hardcoded.** Any value that can differ between environments (hosts, names, ports, images, replicas, resources) is a value: add it to `chart/values.yaml` (with its default and a comment), to `chart/values.schema.json`, and to `envs/test.yaml` if the tests need it; to `envs/example.yaml` only if it is required. Never hardcode an environment value in a template or in Lua. `TestNoHardcodedEnvValues` enforces this by rendering the `test` env.

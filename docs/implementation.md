@@ -84,6 +84,26 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 
 Both the Ingress and the HTTPRoute route the same hosts: the proxy host, its wildcard, and `*.<localDomain>`.
 
+## Releases
+
+**The chart is published as an OCI artifact on GHCR**, `oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy`, next to the platform's other charts.
+- OCI only, no classic Helm repository (`index.yaml` on GitHub Pages): Helm, Argo CD and Flux all install from OCI, and there is no index to maintain.
+- Each release is also a GitHub Release carrying the package, `envs/example.yaml` and the release notes.
+
+**A tag publishes, nothing else.** A maintainer pushes `v<version>`; `.github/workflows/release.yaml` publishes only when:
+- the tag equals `v` + `version` in `chart/Chart.yaml` (the workflow never rewrites the version, so the tagged commit is exactly what is published);
+- the tagged commit is on `main`;
+- `make check` and `make validate` pass (the CI workflow, `.github/workflows/ci.yaml`, which also runs on every pull request and push to `main`);
+- the version is not in the registry yet. Published versions are never overwritten: a fix is a new version.
+
+A version with a pre-release part (`0.2.0-beta.1`) makes a GitHub pre-release; Helm installs it only when it is named. Who may push release tags is a repository setting (a tag ruleset on `v*`), outside the code.
+
+**Versioning.** SemVer on the chart `version`; `appVersion` is the Envoy release the chart runs.
+- The schema rejects unknown keys, so renaming or removing a value breaks existing values files: that is a breaking change (major; minor while the chart is `0.x`), with the upgrade step in the release notes.
+- A new optional value or a behaviour change: minor. A fix, or an Envoy patch update (`image` and `appVersion`): patch.
+
+**Supply chain of the workflows.** Actions are pinned by commit SHA, like the Envoy image by digest. Each job gets only the token permissions it needs: `contents: read` for the checks, `contents: write` and `packages: write` for the publish job alone.
+
 ## Scope
 
 This repository is about **the proxy**, not the infrastructure under it.

@@ -1,0 +1,160 @@
+# Publishes the chart when a maintainer pushes a tag v<version>.
+#
+# 1. preflight: the tag equals v + the version in chart/Chart.yaml, and the
+#    tagged commit is on main.
+# 2. ci: the same checks as every pull request (ci.yaml).
+# 3. publish: refuses a version already in the registry (published versions
+#    never change), packages the chart, pushes it to
+#    oci://ghcr.io/<owner>/charts/<name>, and creates the GitHub Release with
+#    the package and envs/example.yaml. A version with a pre-release part
+#    (e.g. 0.2.0-beta.1) makes a pre-release.
+#
+# Release procedure: CONTRIBUTING.md. Actions are pinned by commit SHA; the
+# comment names the release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CHART_REPO: ghcr.io/${{ github.repository_owner }}/charts
+
+jobs:
+  preflight:
+    name: Tag and version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.chart.outputs.name }}
+      version: ${{ steps.chart.outputs.version }}
+      prerelease: ${{ steps.chart.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag matches the chart version
+        id: chart
+        run: |
+          name=$(yq -r '.name' chart/Chart.yaml)
+          version=$(yq -r '.version' chart/Chart.yaml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match chart/Chart.yaml version $version: expected tag v$version"
+            exit 1
+          fi
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          {
+            echo "name=$name"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "chart $name $version (pre-release: $prerelease)"
+
+      - name: Tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points to $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yaml
+
+  publish:
+    name: Publish
+    needs: [preflight, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+      packages: write # push the chart to GHCR
+    env:
+      NAME: ${{ needs.preflight.outputs.name }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      # 404 is the only answer that lets the release go on: an existing
+      # version, or any other answer, stops it.
+      - name: Version not yet published
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo="${CHART_REPO#ghcr.io/}/$NAME"
+          token=$(curl -fsS -u "$GITHUB_ACTOR:$REGISTRY_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push" | jq -r '.token')
+          if [ -z "$token" ] || [ "$token" = null ]; then
+            echo "::error::no registry token for $repo"
+            exit 1
+          fi
+          # Helm stores the version as the OCI tag, with + written as _.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -I \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+            "https://ghcr.io/v2/$repo/manifests/${VERSION//+/_}")
+          case "$code" in
+            404) echo "$NAME $VERSION is not published yet" ;;
+            200) echo "::error::$NAME $VERSION is already published in $CHART_REPO: bump the chart version"; exit 1 ;;
+            *)   echo "::error::unexpected answer $code from the registry for $repo:$VERSION"; exit 1 ;;
+          esac
+
+      - name: Package
+        run: helm package chart --destination "$RUNNER_TEMP/dist"
+
+      - name: Push to GHCR
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/dist/$NAME-$VERSION.tgz" "oci://$CHART_REPO"
+          helm registry logout ghcr.io
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          notes=$(cat <<EOF
+          Chart \`$NAME\` $VERSION, published as \`oci://$CHART_REPO/$NAME\`.
+
+          \`\`\`sh
+          helm upgrade --install platform-proxy oci://$CHART_REPO/$NAME --version $VERSION -n <namespace> -f <env>.yaml
+          \`\`\`
+
+          \`example.yaml\` holds the required values. Every value and its default: \`helm show values oci://$CHART_REPO/$NAME --version $VERSION\`.
+          EOF
+          )
+          gh release create "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/dist/$NAME-$VERSION.tgz" \
+            envs/example.yaml \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "$notes" \
+            --generate-notes \
+            "${flags[@]}"

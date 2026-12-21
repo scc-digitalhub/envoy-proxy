@@ -1,0 +1,46 @@
+# Checks every pull request and every push to main: make check (helm lint,
+# render, go vet, all tests), make validate (the rendered Envoy config with the
+# pinned Envoy image) and a dry-run package of the chart.
+# The release workflow calls it before publishing (workflow_call).
+#
+# Actions are pinned by commit SHA; the comment names the release.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check and validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: make check
+        run: make check
+
+      - name: make validate
+        run: make validate
+
+      - name: Package the chart (dry run)
+        run: helm package chart --destination "$RUNNER_TEMP/dist"

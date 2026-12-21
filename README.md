@@ -128,8 +128,24 @@ APIs with `stream: true`) through every routing mode.
 
 ## Deploy
 
-With Helm (directly, or from your CD: Argo CD and Flux take a chart and a
-values file):
+Each release publishes the chart to GitHub Container Registry as an OCI
+artifact, `oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy`
+(versions and notes in the repository's
+[Releases](https://github.com/scc-digitalhub/envoy-proxy/releases)). Install
+it with Helm, directly or from your CD (Argo CD and Flux take the same OCI
+chart and a values file):
+
+```sh
+helm upgrade --install platform-proxy oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy \
+  --version <version> -n <namespace> -f envs/<env>.yaml
+```
+
+- **Pin `--version`.** A published version never changes. Pre-releases (`0.2.0-beta.1`) are installed only when named (or with `--devel`).
+- **Values:** `helm show values oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy --version <version>` prints every value with its default. Each release also carries `example.yaml`, the required values.
+- **Upgrading:** read the release notes. A change that needs action from operators (a renamed or removed value) is called out there.
+
+From a checkout of this repository (development, or an unreleased commit),
+install the chart directory instead:
 
 ```sh
 helm upgrade --install platform-proxy chart -n <namespace> -f envs/<env>.yaml
@@ -253,6 +269,7 @@ Things to know:
 | `envs/` | `example.yaml` (copy it for a new environment) and `test.yaml` (test suite) |
 | `test/` | Lua unit tests (run with gopher-lua) and checks on the rendered output |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/` (used by `make render`) |
+| `.github/workflows/` | CI (`make check`, `make validate` on every pull request) and the release, published by a `v<version>` tag |
 | [docs/](docs/README.md) | Design, request processing, implementation choices, security |
 | [AGENTS.md](AGENTS.md) | Rules for contributors (and coding agents) |
 
