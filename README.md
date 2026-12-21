@@ -269,6 +269,7 @@ Things to know:
 | `envs/` | `example.yaml` (copy it for a new environment) and `test.yaml` (test suite) |
 | `test/` | Lua unit tests (run with gopher-lua) and checks on the rendered output |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/` (used by `make render`) |
+| `internal/hostpolicy` | Host filter and tunnel target parsing in Go (for the tunnel gateway) |
 | `.github/workflows/` | CI (`make check`, `make validate` on every pull request) and the release, published by a `v<version>` tag |
 | [docs/](docs/README.md) | Design, request processing, implementation choices, security |
 | [AGENTS.md](AGENTS.md) | Rules for contributors (and coding agents) |

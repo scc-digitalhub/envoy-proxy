@@ -119,7 +119,7 @@ This repository is about **the proxy**, not the infrastructure under it.
 | Suite | What it covers |
 |---|---|
 | `test/lua` | `dh_pre` and `dh_post` loaded straight from `chart/files/` with the tests' config (`test/lua/dh_config.lua`), so neither Helm nor a render is needed (`make test`). Run with [gopher-lua](https://github.com/yuin/gopher-lua) (Lua 5.1) inside `go test`, with a small mock of Envoy's request/response handles (`mock_envoy.lua`): routing modes, `/auth`, cookies, CORS preflights, fail-closed behaviour, the open-redirect guard, `dh_post` stripping and identity. |
-| `test/vectors/hosts.json` | Host filter cases, as data. |
+| `test/vectors/hosts.json`, `test/vectors/targets.json` | Host filter cases and tunnel target cases (raw query → accepted, 400 or 403), as data. Every implementation of these rules runs them: the Lua filter and the Go package `internal/hostpolicy`, so the two can't disagree on what they accept. |
 | `test/render` | The rendered output: every environment renders, the Lua filters are deployed unchanged, no hardcoded values, no environment renders test hooks, image pinned, no namespace set, manifest values and checksum, exposure. |
 
 - **gopher-lua instead of LuaJIT.** Envoy runs LuaJIT; the filters use only the standard Lua 5.1 library. gopher-lua keeps the tests inside `go test`, with no extra image.
