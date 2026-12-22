@@ -1,11 +1,12 @@
 apiVersion: v2
 name: digitalhub-proxy
 description: >-
-  DigitalHub proxy: Envoy with two Lua filters. Authenticates every request with
-  the user's DigitalHub core token, routes it to the right in-cluster service,
-  and keeps the user's credentials away from that service.
+  DigitalHub proxy: Envoy with two Lua filters, and an optional tunnel gateway
+  for TCP tunnels (dh-tcp.v1). Authenticates every request with the user's
+  DigitalHub core token, routes it to the right in-cluster service, and keeps
+  the user's credentials away from that service.
 type: application
-version: 0.2.0-beta.1
+version: 1.0.0-beta.1
 # The Envoy release the chart runs (the image is pinned by digest in values.yaml).
 appVersion: "1.40.2"
 # Native preStop sleep needs Kubernetes 1.30.
