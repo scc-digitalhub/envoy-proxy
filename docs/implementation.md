@@ -53,13 +53,15 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - `proxyEndpoint` may carry a port. It is kept in redirects and stripped wherever a bare host is needed.
 - So the browser flow works over a plain `kubectl port-forward`.
 
-**The tunnel gateway is a small Go sidecar** (`cmd/tunnel-gateway`, `internal/tunnel`; protocol in [tunnel-protocol.md](tunnel-protocol.md)). Not deployed by the chart yet.
+**The tunnel gateway is a small Go sidecar** (`cmd/tunnel-gateway`, `internal/tunnel`; protocol in [tunnel-protocol.md](tunnel-protocol.md)), in the proxy pod with `tunnel.enabled`.
 - Envoy carries the WebSocket to it as an ordinary upgrade; the gateway opens the TCP connection to the target and copies bytes between the two. A Wasm filter can't open that connection, and the session logic (keepalive, the close at the token's expiry) doesn't fit a filter.
 - A separate container next to Envoy, listening on `127.0.0.1` only: just Envoy can reach it, so it can trust the identity headers Envoy sets without network policies or shared secrets. The Envoy image stays the stock one, pinned by digest; the gateway has its own small image (distroless, non-root, base images pinned by digest).
 - It re-checks the target with the same rules as `dh_pre` (`internal/hostpolicy`, shared vectors), and dials before accepting the upgrade, so a `101` means the target is connected.
 - `github.com/gorilla/websocket`: control frames are in our hands. Pings and pongs are written without a deadline, so behind data held up by flow control they wait instead of failing, and a slow reader never ends a session.
 - Bounded resources: fixed 32 KiB buffers per direction, a 32 KiB read limit, no queue between the two directions (backpressure instead of memory), a total session limit.
-- Shutdown: on SIGTERM it refuses new tunnels (`draining`), closes its sessions with `1001`, and keeps answering until Envoy's own drain window ends.
+- Shutdown: on SIGTERM it refuses new tunnels (`draining`), closes its sessions with `1001` (waiting `tunnel.drainSeconds` for the close handshakes), and keeps answering until Envoy's own drain window ends (`k8s.drainSeconds`), then exits. Its close frames travel back through Envoy, which is still serving: Envoy gets SIGTERM only after its `preStop` sleep. The gateway has no `preStop`.
+- Probes: liveness only, an exec probe (`tunnel-gateway healthcheck` calls `/healthz` on `127.0.0.1`; kubelet probes can't reach loopback). Readiness stays Envoy's, so a gateway restart never takes HTTP traffic out of the Service; tunnels get a `503` without `X-DH-Tunnel-Error` meanwhile. `/healthz` stays `200` while draining, so the liveness probe never kills a draining gateway.
+- Configured from the environment, rendered from the values; read-only root filesystem.
 
 **Envoy's side of tunnels is one virtual host** (`tunnel.<proxy host>`, only with `tunnel.enabled`).
 - `dh_pre` checks every tunnel request before `jwt_authn`, with a branch of its own that runs first, so nothing of the HTTP logic (cookie copy, routing modes, forwarded headers) applies on that host.
@@ -106,14 +108,19 @@ Both the Ingress and the HTTPRoute route the same hosts: the proxy host, its wil
 - Each release is also a GitHub Release carrying the package, `envs/example.yaml` and the release notes.
 
 **A tag publishes, nothing else.** A maintainer pushes `v<version>`; `.github/workflows/release.yaml` publishes only when:
-- the tag equals `v` + `version` in `chart/Chart.yaml` (the workflow never rewrites the version, so the tagged commit is exactly what is published);
+- the tag equals `v` + `version` in `chart/Chart.yaml` (the workflow never rewrites the version; the tagged commit is what is published, with `tunnel.image` pinned, see below);
 - the tagged commit is on `main`;
 - `make check` and `make validate` pass (the CI workflow, `.github/workflows/ci.yaml`, which also runs on every pull request and push to `main`);
-- the version is not in the registry yet. Published versions are never overwritten: a fix is a new version.
+- the version is not in the registry yet, as a chart or as a gateway image tag. Published versions are never overwritten: a fix is a new version.
 
 A version with a pre-release part (`0.2.0-beta.1`) makes a GitHub pre-release; Helm installs it only when it is named. Who may push release tags is a repository setting (a tag ruleset on `v*`), outside the code.
 
-**Versioning.** SemVer on the chart `version`; `appVersion` is the Envoy release the chart runs.
+**The release builds the tunnel gateway image** and the published chart names it.
+- `ghcr.io/scc-digitalhub/tunnel-gateway`, for `linux/amd64` and `linux/arm64`, tagged with the chart version (and `:latest`, moved once the chart is published). Images are built only by the release, never on `main` or pull requests.
+- The repository's `values.yaml` names `:latest`, for local testing. Before packaging, the release writes `tunnel-gateway:<version>@sha256:<digest>` into `tunnel.image`, so a published chart always runs the image built from the same commit. That line is the only difference between the tagged files and the package; the workflow checks it.
+- Before pushing anything, the release checks that neither the chart version nor the image tag exists, then pushes the image, then the chart. The image is built with the `docker buildx` CLI on the runner, without third-party actions; the Dockerfile cross-compiles, so no emulation is needed.
+
+**Versioning.** SemVer on the chart `version`; `appVersion` is the Envoy release the chart runs. The tunnel gateway image takes the chart version.
 - The schema rejects unknown keys, so renaming or removing a value breaks existing values files: that is a breaking change (major; minor while the chart is `0.x`), with the upgrade step in the release notes.
 - A new optional value or a behaviour change: minor. A fix, or an Envoy patch update (`image` and `appVersion`): patch.
 

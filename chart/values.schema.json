@@ -18,6 +18,11 @@
     },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "absPath": { "type": "string", "pattern": "^/[^\\s\"]*$" },
+    "positiveSeconds": {
+      "description": "Whole seconds, at least 1, e.g. 20s.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,4}s$"
+    },
     "seconds": {
       "description": "Whole seconds, e.g. 300s; 0s disables. Valid for both Envoy and Gateway API.",
       "type": "string",
@@ -56,10 +61,22 @@
     "tunnel": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "port"],
+      "required": ["enabled", "image", "imagePullPolicy", "port", "maxConnections", "pingInterval", "lostAfter", "dialTimeout", "drainSeconds", "resources"],
       "properties": {
         "enabled": { "type": "boolean" },
-        "port": { "$ref": "#/definitions/port" }
+        "image": {
+          "description": "Tunnel gateway image: repository:tag, optionally pinned with @sha256:digest.",
+          "type": "string",
+          "pattern": "^[^\\s@]+:[^\\s@:/]+(@sha256:[a-f0-9]{64})?$"
+        },
+        "imagePullPolicy": { "enum": ["", "Always", "IfNotPresent", "Never"] },
+        "port": { "$ref": "#/definitions/port" },
+        "maxConnections": { "type": "integer", "minimum": 1 },
+        "pingInterval": { "$ref": "#/definitions/positiveSeconds" },
+        "lostAfter": { "$ref": "#/definitions/positiveSeconds" },
+        "dialTimeout": { "$ref": "#/definitions/positiveSeconds" },
+        "drainSeconds": { "type": "integer", "minimum": 0 },
+        "resources": { "type": "object" }
       }
     },
     "timeouts": {

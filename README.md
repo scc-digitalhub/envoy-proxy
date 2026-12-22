@@ -37,9 +37,9 @@ then install the chart, or render it and ship the manifests.
 |---|---|
 | Kubernetes ≥ 1.30 | The Deployment uses the native `preStop.sleep` action. |
 | Namespace | The release namespace (`helm -n`, or `kubectl apply -n`) must exist. It is normally the namespace where DigitalHub runs workloads, `localDomain`: the proxy resolves services as `s-<name>` and `s-<name>.<localDomain>` through cluster DNS. |
-| Exposure (`k8s.expose`) | One of:<ul><li>`ingress`: an Ingress controller with class `k8s.ingress.className` (e.g. ingress-nginx);</li><li>`gateway`: an existing Gateway API `Gateway` (`k8s.gateway`; in DigitalHub dev, Envoy Gateway `atlas-gateway`);</li><li>`none`: only the Service is created, and you expose it yourself.</li></ul>Whatever sits in front must terminate TLS for `<proxyEndpoint>` **and** `*.<proxyEndpoint>` (wildcard DNS record and certificate), pass WebSocket upgrades, not buffer responses, and keep its timeouts at least as long as the proxy's (`timeouts`; see [WebSockets and streaming](#websockets-and-streaming)). The proxy listens on plain HTTP behind it. |
+| Exposure (`k8s.expose`) | One of:<ul><li>`ingress`: an Ingress controller with class `k8s.ingress.className` (e.g. ingress-nginx);</li><li>`gateway`: an existing Gateway API `Gateway` (`k8s.gateway`; in DigitalHub dev, Envoy Gateway `atlas-gateway`);</li><li>`none`: only the Service is created, and you expose it yourself.</li></ul>Whatever sits in front must terminate TLS for `<proxyEndpoint>` **and** `*.<proxyEndpoint>` (wildcard DNS record and certificate), pass WebSocket upgrades, not buffer responses, and keep its timeouts at least as long as the proxy's (`timeouts`; see [WebSockets and streaming](#websockets-and-streaming)). With `tunnel.enabled`, tunnels use `tunnel.<proxyEndpoint>` (covered by the wildcard) and need idle timeouts longer than 20s, the ping interval. The proxy listens on plain HTTP behind it. |
 | DigitalHub core | Reachable in-cluster at `core.host:core.port`, serving its JWKS at `jwt.jwksPath`. `jwt.issuer` must equal core's `DH_ENDPOINT`, and `jwt.audience` core's `DH_NAME`. |
-| Container image | `envoyproxy/envoy`, pinned by digest in `image` ([chart/values.yaml](chart/values.yaml); Docker Hub, or a mirror if you override it, still pinned by digest). |
+| Container image | `envoyproxy/envoy`, pinned by digest in `image` ([chart/values.yaml](chart/values.yaml); Docker Hub, or a mirror if you override it, still pinned by digest). With `tunnel.enabled`, also the tunnel gateway, `ghcr.io/scc-digitalhub/tunnel-gateway` (`tunnel.image`). |
 | Clients | Console: `REACT_APP_DHCORE_PROXY=https://<proxyEndpoint>`, and its origin listed in `cors.exactOrigins`. Core: `DHCORE_PROXY` set to the same URL (core hands it to `dhcli` as `dhcore_proxy`). |
 
 Cluster resources per replica: see `k8s.resources` (default: requests 250m CPU /
@@ -91,7 +91,9 @@ config.
 | `cors.prefixOrigins` | Origin prefixes followed by a port. Keep `"http://localhost:"` if users run `dhcli proxy` (its login page runs on localhost) or a local console. May be `[]`. | `["http://localhost:"]` |
 | `whitelistedHosts` | Extra upstream hosts besides `s-<name>` services: exact names, reachable bare or as `<name>.<localDomain>`. May be `[]`. | `[]` |
 | `targetNamespace` | Namespace appended to bare target hosts (no `.`) before they are resolved, for HTTP and tunnels; workloads still receive the bare name in `Host`. Empty: bare hosts are resolved in the proxy's own namespace. Usually equal to `localDomain` when set. | `""` |
-| `tunnel.enabled` | TCP tunnels on `tunnel.<proxyEndpoint>` ([docs/tunnel-protocol.md](docs/tunnel-protocol.md)): any user with a valid token reaches any `s-<name>` service on any port ([docs/security.md](docs/security.md)). Off: that host answers `503`. The gateway sidecar isn't in the chart yet. | `false` |
+| `tunnel.enabled` | TCP tunnels on `tunnel.<proxyEndpoint>` ([docs/tunnel-protocol.md](docs/tunnel-protocol.md)), served by the tunnel gateway sidecar: any user with a valid token reaches any `s-<name>` service on any port ([docs/security.md](docs/security.md)). Off: that host answers `503`, and the pod runs Envoy only. | `false` |
+| `tunnel.maxConnections` | Most open tunnels per pod; more are refused with `503` (`capacity`). About 150 KiB each: size `tunnel.resources` with it. | `1000` |
+| `tunnel.resources` | CPU/memory of the gateway container. | requests 50m / 64Mi, limits 500m / 256Mi |
 | `timeouts.request` | Total time for a response, from the end of the request (`0s`: no limit). Applies to streamed responses too: a non-zero value cuts longer streams. | `0s` |
 | `timeouts.idle` | A request, stream or WebSocket with no data in either direction for this long is closed. Raise it for WebSockets that stay quiet without pings. | `300s` |
 | `k8s.replicas` | Number of proxy pods (2+ recommended). | `2` |
@@ -106,7 +108,12 @@ config.
 |---|---|---|
 | `image` | Envoy image, `tag@sha256:digest` (the schema rejects an unpinned image). | the chart's pinned Envoy |
 | `listenPort` | Envoy listener, container and Service port. | `8080` |
+| `tunnel.image` | Tunnel gateway image. `:latest` in the repository; a published chart names the image built for its release, pinned by digest. | see [chart/values.yaml](chart/values.yaml) |
+| `tunnel.imagePullPolicy` | Empty for Kubernetes' default; `IfNotPresent` for a local image (`make image`, then `kind load`). | `""` |
 | `tunnel.port` | Port of the tunnel gateway sidecar, on `127.0.0.1` inside the pod. | `8082` |
+| `tunnel.pingInterval`, `tunnel.lostAfter` | Tunnel keepalive: a ping every `pingInterval`; a client silent for `lostAfter` is gone. `lostAfter` must be longer. | `20s`, `40s` |
+| `tunnel.dialTimeout` | Time to connect to a target before `503` (`target-unreachable`). | `5s` |
+| `tunnel.drainSeconds` | On shutdown, time for open tunnels' close handshakes (close `1001`). Keep it below `k8s.drainSeconds`. | `10` |
 | `health.port`, `health.path` | Health endpoint used by the probes (Envoy's standard health check). | `8081`, `/ready` |
 | `configDir` | Where the config and Lua filters are mounted in the container. | `/etc/envoy` |
 | `jwt.jwksPath` | Core's JWKS path. | `/auth/jwks` |
@@ -274,7 +281,7 @@ Things to know:
 | `test/` | Lua unit tests (run with gopher-lua) and checks on the rendered output |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/` (used by `make render`) |
 | `internal/hostpolicy` | Host filter and tunnel target parsing in Go (for the tunnel gateway) |
-| `internal/tunnel`, `cmd/tunnel-gateway` | The tunnel gateway and its image (`make image`); not deployed by the chart yet |
+| `internal/tunnel`, `cmd/tunnel-gateway` | The tunnel gateway (a sidecar with `tunnel.enabled`) and its image (`make image`; published by the release) |
 | `.github/workflows/` | CI (`make check`, `make validate` on every pull request) and the release, published by a `v<version>` tag |
 | [docs/](docs/README.md) | Design, request processing, implementation choices, security |
 | [AGENTS.md](AGENTS.md) | Rules for contributors (and coding agents) |

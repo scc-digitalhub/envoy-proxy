@@ -1,5 +1,7 @@
 {{- /*
-  The proxy: Envoy with the config and Lua filters from the ConfigMap.
+  The proxy: Envoy with the config and Lua filters from the ConfigMap, and,
+  with tunnel.enabled, the tunnel gateway sidecar (127.0.0.1 only).
+  The first container is Envoy (make validate reads its image).
   checksum/config rolls the pods when the ConfigMap changes (its name is fixed).
 */ -}}
 apiVersion: apps/v1
@@ -65,6 +67,55 @@ spec:
         volumeMounts:
         - name: config
           mountPath: {{ .Values.configDir | quote }}
+      {{- if .Values.tunnel.enabled }}
+      # TCP tunnels (docs/tunnel-protocol.md): reached only by Envoy, on
+      # 127.0.0.1. Liveness only: readiness stays Envoy's, so a gateway restart
+      # never takes HTTP traffic out of the Service. No preStop: on SIGTERM it
+      # closes its sessions (1001) while Envoy still serves, answers new
+      # tunnels with 503 draining until Envoy's drain window ends, then exits.
+      - name: tunnel-gateway
+        image: {{ .Values.tunnel.image | quote }}
+        {{- with .Values.tunnel.imagePullPolicy }}
+        imagePullPolicy: {{ . }}
+        {{- end }}
+        env:
+        - name: LISTEN_PORT
+          value: {{ .Values.tunnel.port | int | quote }}
+        - name: LOCAL_DOMAIN
+          value: {{ .Values.localDomain | quote }}
+        - name: TARGET_NAMESPACE
+          value: {{ .Values.targetNamespace | quote }}
+        - name: MAX_CONNECTIONS
+          value: {{ .Values.tunnel.maxConnections | int | quote }}
+        - name: PING_INTERVAL
+          value: {{ .Values.tunnel.pingInterval | quote }}
+        - name: LOST_AFTER
+          value: {{ .Values.tunnel.lostAfter | quote }}
+        - name: DIAL_TIMEOUT
+          value: {{ .Values.tunnel.dialTimeout | quote }}
+        - name: DRAIN_TIMEOUT
+          value: {{ printf "%ds" (.Values.tunnel.drainSeconds | int) | quote }}
+        - name: STOP_AFTER
+          value: {{ printf "%ds" (.Values.k8s.drainSeconds | int) | quote }}
+        livenessProbe:
+          # Probes can't reach 127.0.0.1: the binary calls its own /healthz.
+          exec:
+            command: ["/tunnel-gateway", "healthcheck"]
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          {{- toYaml .Values.tunnel.resources | nindent 10 }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          seccompProfile:
+            type: RuntimeDefault
+      {{- end }}
       securityContext:
         runAsUser: 1000
         runAsNonRoot: true

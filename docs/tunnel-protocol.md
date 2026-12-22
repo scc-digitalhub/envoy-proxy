@@ -1,8 +1,8 @@
 # TCP tunnel protocol (`dh-tcp.v1`)
 
-> **Status: draft.** The proxy side is not implemented yet. This document
-> specifies the protocol clients (`dhcli`) implement, so it can be reviewed
-> before work starts.
+> **Status: draft.** The proxy side is implemented (`tunnel.enabled`, off by
+> default). This document specifies the protocol clients (`dhcli`) implement;
+> it may still change until a client release supports it.
 
 A TCP tunnel carries one TCP connection between a user's machine and a
 DigitalHub service (SSH, databases, any TCP port) through the proxy's public

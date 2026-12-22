@@ -80,12 +80,43 @@ core:
 tunnel:
   # When true, tunnel.<proxyEndpoint> accepts TCP tunnels (WebSocket,
   # dh-tcp.v1) to s-<name> services on any port, for any user with a valid
-  # token (docs/security.md). When false, that host answers 503 with
-  # X-DH-Tunnel-Error: disabled. The host is covered by the *.<proxyEndpoint>
-  # DNS record, certificate and route.
+  # token (docs/security.md), and the pod runs the tunnel gateway sidecar.
+  # When false, that host answers 503 with X-DH-Tunnel-Error: disabled. The
+  # host is covered by the *.<proxyEndpoint> DNS record, certificate and
+  # route; the front end's idle timeouts must be longer than 20s (the pings).
   enabled: false
+  # Tunnel gateway image. The repository has :latest; a published chart names
+  # the image built for its release, as <version>@sha256:<digest>.
+  image: ghcr.io/scc-digitalhub/tunnel-gateway:latest
+  # Empty: Kubernetes' default (Always for :latest, IfNotPresent otherwise).
+  # IfNotPresent for local images (make image, then kind load).
+  imagePullPolicy: ""
   # Port of the tunnel gateway sidecar, on 127.0.0.1 inside the pod.
   port: 8082
+  # Most open tunnels per pod; more are refused with 503
+  # (X-DH-Tunnel-Error: capacity). Each takes about 150 KiB: size
+  # tunnel.resources with it.
+  maxConnections: 1000
+  # Keepalive (docs/tunnel-protocol.md): a ping every pingInterval; a client
+  # that sends nothing for lostAfter while the gateway reads is gone.
+  # lostAfter must be longer than pingInterval.
+  pingInterval: 20s
+  lostAfter: 40s
+  # Time to connect to a target before answering 503
+  # (X-DH-Tunnel-Error: target-unreachable).
+  dialTimeout: 5s
+  # On shutdown, open tunnels are closed (1001) and their close handshakes
+  # awaited this long. New tunnels are refused (503, X-DH-Tunnel-Error:
+  # draining) until k8s.drainSeconds has passed, while Envoy still serves.
+  # Keep it below k8s.drainSeconds.
+  drainSeconds: 10
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
 
 # --- Kubernetes -------------------------------------------------------------
 

@@ -34,11 +34,12 @@ lint:
 	done
 
 ## validate: envoy --mode validate on every rendered env, with the env's image
-## and config dir; fails on deprecated fields (needs Docker)
+## and config dir; fails on deprecated fields (needs Docker). The env's Envoy
+## image is the Deployment's first container image.
 validate: render
 	@for env in $(ENVS); do \
 	  m=build/$$env/manifests.yaml; \
-	  img=$$(sed -n 's/^ *image: "\(.*\)"$$/\1/p' $$m); \
+	  img=$$(sed -n 's/^ *image: "\(.*\)"$$/\1/p' $$m | head -n 1); \
 	  dir=$$(sed -n 's/^ *mountPath: "\(.*\)"$$/\1/p' $$m); \
 	  echo "validate $$env ($$img)"; \
 	  out=$$(docker run --rm -e "LUA_PATH=$$dir/?.lua;;" -v "$(CURDIR)/build/$$env/config:$$dir:ro" $$img \

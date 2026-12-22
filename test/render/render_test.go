@@ -172,14 +172,20 @@ func TestManifests(t *testing.T) {
 				Metadata struct{ Annotations map[string]string }
 				Spec     struct {
 					Containers []struct {
-						Args  []string
-						Env   []struct{ Name, Value string }
-						Ports []struct {
+						Name            string
+						Image           string
+						ImagePullPolicy string `yaml:"imagePullPolicy"`
+						Args            []string
+						Env             []struct{ Name, Value string }
+						Ports           []struct {
 							ContainerPort int `yaml:"containerPort"`
 						}
 						VolumeMounts []struct {
 							MountPath string `yaml:"mountPath"`
 						} `yaml:"volumeMounts"`
+						LivenessProbe struct {
+							Exec struct{ Command []string }
+						} `yaml:"livenessProbe"`
 					}
 					Volumes []struct {
 						ConfigMap struct{ Name string } `yaml:"configMap"`
@@ -189,7 +195,12 @@ func TestManifests(t *testing.T) {
 		}
 	}
 	decode(t, objs, "Deployment", &deploy)
-	c := deploy.Spec.Template.Spec.Containers[0]
+	containers := deploy.Spec.Template.Spec.Containers
+	// Envoy first: make validate reads the first container's image.
+	if len(containers) != 2 || containers[0].Name != "envoy" || containers[1].Name != "tunnel-gateway" {
+		t.Fatalf("containers = %+v, want envoy and tunnel-gateway (tunnels enabled in the test env)", containers)
+	}
+	c := containers[0]
 	if deploy.Metadata.Name != "platform-proxy" || deploy.Spec.Replicas != 1 {
 		t.Errorf("deploy name/replicas = %s/%d", deploy.Metadata.Name, deploy.Spec.Replicas)
 	}
@@ -202,6 +213,24 @@ func TestManifests(t *testing.T) {
 	if len(c.Env) != 1 || c.Env[0].Name != "LUA_PATH" || c.Env[0].Value != "/etc/envoy/?.lua;;" {
 		t.Errorf("env = %+v, want LUA_PATH for the config dir", c.Env)
 	}
+	// The gateway: settings from the values; STOP_AFTER is Envoy's drain window.
+	gw := containers[1]
+	env := map[string]string{}
+	for _, e := range gw.Env {
+		env[e.Name] = e.Value
+	}
+	wantEnv := map[string]string{
+		"LISTEN_PORT": "8082", "LOCAL_DOMAIN": "test-ns", "TARGET_NAMESPACE": "", "MAX_CONNECTIONS": "1000",
+		"PING_INTERVAL": "20s", "LOST_AFTER": "40s", "DIAL_TIMEOUT": "5s", "DRAIN_TIMEOUT": "10s", "STOP_AFTER": "30s",
+	}
+	if !reflect.DeepEqual(env, wantEnv) {
+		t.Errorf("gateway env = %v, want %v", env, wantEnv)
+	}
+	if gw.Image != "ghcr.io/scc-digitalhub/tunnel-gateway:latest" || gw.ImagePullPolicy != "" ||
+		!reflect.DeepEqual(gw.LivenessProbe.Exec.Command, []string{"/tunnel-gateway", "healthcheck"}) || len(gw.Ports) != 0 {
+		t.Errorf("gateway image %q, pull policy %q, probe %v, ports %v", gw.Image, gw.ImagePullPolicy, gw.LivenessProbe.Exec.Command, gw.Ports)
+	}
+
 	if got := deploy.Spec.Template.Spec.Volumes[0].ConfigMap.Name; got != "platform-proxy-config" {
 		t.Errorf("configMap = %q", got)
 	}

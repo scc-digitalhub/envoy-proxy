@@ -3,11 +3,15 @@
 # 1. preflight: the tag equals v + the version in chart/Chart.yaml, and the
 #    tagged commit is on main.
 # 2. ci: the same checks as every pull request (ci.yaml).
-# 3. publish: refuses a version already in the registry (published versions
-#    never change), packages the chart, pushes it to
-#    oci://ghcr.io/<owner>/charts/<name>, and creates the GitHub Release with
-#    the package and envs/example.yaml. A version with a pre-release part
-#    (e.g. 0.2.0-beta.1) makes a pre-release.
+# 3. publish: refuses a version already in the registry, as a chart or as a
+#    tunnel gateway image tag (published versions never change); builds the
+#    tunnel gateway image (linux/amd64, linux/arm64) and pushes it as
+#    ghcr.io/<owner>/tunnel-gateway:<version>; writes that image, pinned by
+#    digest, into the chart's values (tunnel.image, the only change to the
+#    tagged files); packages the chart, pushes it to
+#    oci://ghcr.io/<owner>/charts/<name>; moves the image's :latest tag; and
+#    creates the GitHub Release with the package and envs/example.yaml. A
+#    version with a pre-release part (e.g. 0.2.0-beta.1) makes a pre-release.
 #
 # Release procedure: CONTRIBUTING.md. Actions are pinned by commit SHA; the
 # comment names the release.
@@ -29,6 +33,7 @@ defaults:
 
 env:
   CHART_REPO: ghcr.io/${{ github.repository_owner }}/charts
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/tunnel-gateway
 
 jobs:
   preflight:
@@ -98,44 +103,109 @@ jobs:
         with:
           version: v4.3.3
 
-      # 404 is the only answer that lets the release go on: an existing
-      # version, or any other answer, stops it.
+      # Nothing is pushed before both checks pass. 404 is the only answer
+      # that lets the release go on: an existing version, or any other
+      # answer, stops it. OCI tags can't hold +: Helm writes it as _, and so
+      # does the image tag.
       - name: Version not yet published
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          repo="${CHART_REPO#ghcr.io/}/$NAME"
-          token=$(curl -fsS -u "$GITHUB_ACTOR:$REGISTRY_TOKEN" \
-            "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push" | jq -r '.token')
-          if [ -z "$token" ] || [ "$token" = null ]; then
-            echo "::error::no registry token for $repo"
+          tag=${VERSION//+/_}
+          unpublished() { # <repository under ghcr.io> <tag>
+            local repo=$1 token code
+            token=$(curl -fsS -u "$GITHUB_ACTOR:$REGISTRY_TOKEN" \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull,push" | jq -r '.token')
+            if [ -z "$token" ] || [ "$token" = null ]; then
+              echo "::error::no registry token for $repo"
+              return 1
+            fi
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -I \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json' \
+              "https://ghcr.io/v2/$repo/manifests/$2")
+            case "$code" in
+              404) echo "$repo:$2 is not published yet" ;;
+              200) echo "::error::$repo:$2 is already published: bump the chart version"; return 1 ;;
+              *)   echo "::error::unexpected answer $code from the registry for $repo:$2"; return 1 ;;
+            esac
+          }
+          unpublished "${CHART_REPO#ghcr.io/}/$NAME" "$tag"
+          unpublished "${IMAGE_REPO#ghcr.io/}" "$tag"
+
+      - name: Log in to GHCR
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          echo "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # The Dockerfile cross-compiles on the runner's platform, so no emulation
+      # is needed. The source label links the package to this repository.
+      - name: Build and push the tunnel gateway image
+        id: image
+        run: |
+          tag=${VERSION//+/_}
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          docker buildx create --use --name release >/dev/null
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --file cmd/tunnel-gateway/Dockerfile \
+            --label "org.opencontainers.image.source=$source" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index,manifest:org.opencontainers.image.source=$source" \
+            --tag "$IMAGE_REPO:$tag" \
+            --metadata-file "$RUNNER_TEMP/image.json" \
+            --push .
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          if ! [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::no image digest in the build metadata: $digest"
             exit 1
           fi
-          # Helm stores the version as the OCI tag, with + written as _.
-          code=$(curl -sS -o /dev/null -w '%{http_code}' -I \
-            -H "Authorization: Bearer $token" \
-            -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-            "https://ghcr.io/v2/$repo/manifests/${VERSION//+/_}")
-          case "$code" in
-            404) echo "$NAME $VERSION is not published yet" ;;
-            200) echo "::error::$NAME $VERSION is already published in $CHART_REPO: bump the chart version"; exit 1 ;;
-            *)   echo "::error::unexpected answer $code from the registry for $repo:$VERSION"; exit 1 ;;
-          esac
+          echo "ref=$IMAGE_REPO:$tag@$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $IMAGE_REPO:$tag@$digest"
+
+      # The repository's values name :latest; the published chart names the
+      # image built above. This one line is the only difference between the
+      # tagged files and the package.
+      - name: Pin the image in the chart
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          current=$(yq -r '.tunnel.image' chart/values.yaml)
+          sed -i "s|^  image: ${current}\$|  image: ${IMAGE}|" chart/values.yaml
+          if [ "$(yq -r '.tunnel.image' chart/values.yaml)" != "$IMAGE" ] || \
+             [ "$(git diff --numstat | cut -f1,2 | tr '\t' ' ')" != "1 1" ]; then
+            echo "::error::tunnel.image could not be set to $IMAGE"
+            git diff
+            exit 1
+          fi
+          git diff
+          helm lint --strict --quiet chart -f envs/test.yaml
 
       - name: Package
         run: helm package chart --destination "$RUNNER_TEMP/dist"
 
       - name: Push to GHCR
+        run: helm push "$RUNNER_TEMP/dist/$NAME-$VERSION.tgz" "oci://$CHART_REPO"
+
+      # Last, so :latest moves only once the release is published.
+      - name: Tag the image latest
         env:
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: docker buildx imagetools create --tag "$IMAGE_REPO:latest" "$IMAGE"
+
+      - name: Log out of GHCR
+        if: always()
         run: |
-          echo "$REGISTRY_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          helm push "$RUNNER_TEMP/dist/$NAME-$VERSION.tgz" "oci://$CHART_REPO"
-          helm registry logout ghcr.io
+          helm registry logout ghcr.io || true
+          docker logout ghcr.io || true
 
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.image.outputs.ref }}
         run: |
           flags=()
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
@@ -147,6 +217,8 @@ jobs:
           \`\`\`
 
           \`example.yaml\` holds the required values. Every value and its default: \`helm show values oci://$CHART_REPO/$NAME --version $VERSION\`.
+
+          Tunnel gateway image (\`tunnel.image\`): \`$IMAGE\`.
           EOF
           )
           gh release create "$GITHUB_REF_NAME" \

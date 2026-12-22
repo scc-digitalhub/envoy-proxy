@@ -32,7 +32,7 @@ Requirements: `make`, Go 1.26+ and Helm ≥ 4.3. Docker and `kubectl` are option
 make test         # Lua unit tests only (Go only)
 make check        # helm lint, render every environment, go vet, all tests (no Docker or kubectl)
 make validate     # optional: validate the rendered Envoy config with the pinned Envoy image (Docker)
-make image        # optional: build the tunnel gateway image (Docker)
+make image        # optional: build the tunnel gateway image (Docker); on kind: `kind load docker-image`, and tunnel.imagePullPolicy: IfNotPresent
 ```
 
 To try a change on a local cluster, see
@@ -74,7 +74,7 @@ A release is a tag; the release workflow does the rest (see
    git push origin v<version>
    ```
 
-4. Follow the `Release` workflow run. It checks the tag against the chart version, that the commit is on `main`, `make check`, `make validate` and that the version isn't published yet; then it pushes the chart to `oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy` and creates the GitHub Release.
+4. Follow the `Release` workflow run. It checks the tag against the chart version, that the commit is on `main`, `make check`, `make validate` and that the version isn't published yet, as a chart or as a gateway image. Then it builds the tunnel gateway image (`linux/amd64`, `linux/arm64`) and pushes it as `ghcr.io/scc-digitalhub/tunnel-gateway:<version>`, writes that image, pinned by digest, into the packaged chart's `tunnel.image`, pushes the chart to `oci://ghcr.io/scc-digitalhub/charts/digitalhub-proxy`, moves the image's `:latest` tag and creates the GitHub Release.
 5. Add the upgrade steps to the release notes if the change needs any.
 
 If a check fails, nothing is published: fix it on `main`, then move the tag (or tag a new version). A published version is never replaced; a fix is a new version.

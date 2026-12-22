@@ -49,7 +49,7 @@ It is **not** about the infrastructure below: cluster setup, gateways (`atlas-ga
 | `internal/hostpolicy` | The host filter and the tunnel target parsing in Go, mirroring `dh_pre.lua`; tested against `test/vectors`. |
 | `internal/tunnel`, `cmd/tunnel-gateway` | The tunnel gateway (server side of [docs/tunnel-protocol.md](docs/tunnel-protocol.md)): a sidecar on `127.0.0.1`, configured from the environment; its `Dockerfile` (`make image`). |
 | `tools/unpack` | Writes the rendered ConfigMap's files to `build/<env>/config/`. Not a renderer. |
-| `.github/workflows/` | `ci.yaml` (`make check`, `make validate`, dry-run package on pull requests and `main`) and `release.yaml` (publishes the chart to GHCR on a `v<version>` tag; see docs/implementation.md, Releases). Actions pinned by commit SHA. |
+| `.github/workflows/` | `ci.yaml` (`make check`, `make validate`, dry-run package on pull requests and `main`) and `release.yaml` (on a `v<version>` tag: builds and pushes the tunnel gateway image, pins it in the packaged chart's values, publishes the chart to GHCR; see docs/implementation.md, Releases). Actions pinned by commit SHA. |
 | `build/<env>/` | Generated and gitignored: `manifests.yaml` (`helm template`) and `config/` (the ConfigMap's files). |
 
 **If it's built, nothing in it is hardcoded.** Any value that can differ between environments (hosts, names, ports, images, replicas, resources) is a value: add it to `chart/values.yaml` (with its default and a comment), to `chart/values.schema.json`, and to `envs/test.yaml` if the tests need it; to `envs/example.yaml` only if it is required. Never hardcode an environment value in a template or in Lua. `TestNoHardcodedEnvValues` enforces this by rendering the `test` env.
