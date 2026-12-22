@@ -1,9 +1,5 @@
 # TCP tunnel protocol (`dh-tcp.v1`)
 
-> **Status: draft.** The proxy side is implemented (`tunnel.enabled`, off by
-> default). This document specifies the protocol clients (`dhcli`) implement;
-> it may still change until a client release supports it.
-
 A TCP tunnel carries one TCP connection between a user's machine and a
 DigitalHub service (SSH, databases, any TCP port) through the proxy's public
 HTTPS endpoint.
@@ -183,11 +179,13 @@ token. Refreshes are therefore kept rare, and never run concurrently.
 
 - **Use the stored token.** Before each new tunnel, take the stored token. Refresh it only if it has expired or expires soon (a client setting, 5 minutes by default). Don't refresh to make a session longer.
 - **Tell the user when the session ends.** The client reads the expiry from the token and prints it when a tunnel opens ("session ends at 17:42"), with a warning when little time is left.
-- **Refresh under a lock.** Several tunnels may open at the same moment, from one client process (a local forward accepting several connections) or from several (SSH starts one `ProxyCommand` per connection). A refresh is always done this way:
+- **Refresh under a lock.** Several tunnels may open at the same moment, from one client process (a local forward accepting several connections) or from several (SSH starts one `ProxyCommand` per connection). A refresh is done this way:
   1. take the lock;
   2. read the stored token again;
   3. refresh only if it is still the token the process started with; otherwise another process has refreshed it already: use that one;
   4. save the new tokens atomically (write a temporary file, then rename it) before releasing the lock.
+
+  The lock is best effort. A client that can't take it in reasonable time (another holder stuck, a read-only directory) may refresh without it, and one that can't save the new tokens may keep them for its own run. The cost is at most a new login: another process may be left holding a refresh token that was already used.
 - **After a `401`**, follow the same steps, then retry once. If the retry fails too, ask the user to log in again.
 - **Long-running forwards.** A local forward opens a new tunnel, with the token current at that moment, for each new local connection, so the forward itself outlives any single token. One open session (one SSH login) ends when its token expires.
 
@@ -199,13 +197,17 @@ stays the HTTP forward it is today.
 | Command | Behaviour |
 |---|---|
 | `dhcli port-forward <run> --tcp <port> [--local-port N]` | Listen on `127.0.0.1:N` and `[::1]:N`. For each accepted local connection, open a tunnel to `<port>` of the run's service and copy bytes both ways; when either side closes, close both. An error before the upgrade closes the local connection and prints the proxy's message. |
-| `dhcli port-forward <run> --tcp <port> --stdio` | One tunnel connected to stdin/stdout, for SSH's `ProxyCommand`. Logs go to stderr only. `<run>` may be given as `<run>.<environment>`, the SSH host name below. |
-| `dhcli config --ssh` | Writes, or updates, one `Host *.<environment>` block in `~/.ssh/config` for the selected environment: `ProxyCommand dhcli -e <environment> port-forward %h --tcp %p --stdio`, `ForwardAgent no`, `ClearAllForwardings yes`. Then `ssh user@<run>.<environment>` (e.g. `ssh user@<run>.dev-platform`) reaches port 22 of the run's service, and so do `scp`, `rsync`, `git` and editors that read the SSH config. Host keys are kept per run. |
+| `dhcli port-forward <run> --tcp <port> --stdio` | One tunnel connected to stdin/stdout, for SSH's `ProxyCommand`, e.g. `ProxyCommand dhcli port-forward <run> -p <project> --tcp %p --stdio` in a `Host` block of `~/.ssh/config`. Logs go to stderr only. |
+
+Planned, not in the client yet: `dhcli config --ssh`, writing one
+`Host *.<environment>` block for the selected environment, so that
+`ssh user@<run>.<environment>` reaches the run's port 22 without a block per
+run, with `<run>.<environment>` accepted as the run argument.
 
 - **Loopback only by default.** Listening on any other address requires `--allow-remote-bind` and prints a warning: a tunnel listening on a shared interface would let other machines reach the service with the user's identity.
 - **Outbound proxies.** Honour `HTTPS_PROXY` / `NO_PROXY`: reach the tunnel host through the outbound proxy with `CONNECT`, then TLS inside it.
 - **One connection per tunnel.** Each TCP connection uses its own WebSocket connection. This suits SSH sessions and database pools.
-- **No forwarding back to the user's machine.** The client offers no remote or agent forwarding, and the SSH block it writes turns SSH's own off (`ForwardAgent no`, `ClearAllForwardings yes`).
+- **No forwarding back to the user's machine.** The client offers no remote or agent forwarding. An SSH `Host` block for tunnels should turn SSH's own off (`ForwardAgent no`, `ClearAllForwardings yes`); the planned `config --ssh` writes them.
 
 ## Client sketch (Go)
 

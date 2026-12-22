@@ -62,6 +62,7 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - Shutdown: on SIGTERM it refuses new tunnels (`draining`), closes its sessions with `1001` (waiting `tunnel.drainSeconds` for the close handshakes), and keeps answering until Envoy's own drain window ends (`k8s.drainSeconds`), then exits. Its close frames travel back through Envoy, which is still serving: Envoy gets SIGTERM only after its `preStop` sleep. The gateway has no `preStop`.
 - Probes: liveness only, an exec probe (`tunnel-gateway healthcheck` calls `/healthz` on `127.0.0.1`; kubelet probes can't reach loopback). Readiness stays Envoy's, so a gateway restart never takes HTTP traffic out of the Service; tunnels get a `503` without `X-DH-Tunnel-Error` meanwhile. `/healthz` stays `200` while draining, so the liveness probe never kills a draining gateway.
 - Configured from the environment, rendered from the values; read-only root filesystem.
+- Logs: JSON lines on stdout (`log/slog`), one per tunnel when it closes (user, target, bytes each way, duration, close code and reason) and one per target it can't reach; never tokens or payload. No metrics endpoint yet: the per-tunnel line is the record of sessions. Fields in the README (Deploy, Tunnel logs).
 
 **Envoy's side of tunnels is one virtual host** (`tunnel.<proxy host>`, only with `tunnel.enabled`).
 - `dh_pre` checks every tunnel request before `jwt_authn`, with a branch of its own that runs first, so nothing of the HTTP logic (cookie copy, routing modes, forwarded headers) applies on that host.

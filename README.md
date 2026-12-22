@@ -171,6 +171,12 @@ kubectl apply -n <namespace> -f build/<env>/manifests.yaml
 - **Resources go to the release namespace.** The manifests set no namespace: it comes from `-n`.
 - **Config changes roll the pods by themselves.** The ConfigMap keeps a fixed name; the Deployment carries a `checksum/config` annotation computed from it.
 - **Probes:** readiness and liveness on `health.port` / `health.path`. An invalid Lua config stops Envoy at startup, so such a pod never becomes ready.
+- **Tunnel logs:** with `tunnel.enabled`, the `tunnel-gateway` container (`kubectl logs <pod> -c tunnel-gateway`) writes JSON lines to stdout:
+  - `tunnel closed`, one per tunnel when it ends: `user` (as in `x-dh-user`: the token's `preferred_username`, else `sub`), `target`, `bytes_up` (client to target), `bytes_down`, `duration`, `close_code` and `close_reason` (the codes in [docs/tunnel-protocol.md](docs/tunnel-protocol.md));
+  - `tunnel refused` when the target can't be reached: `user`, `target`, `reason` (`not found`, `connection refused`, `timeout`, `unreachable`);
+  - start, drain and stop of the gateway.
+
+  Requests refused earlier (`dh_pre`, `jwt_authn`) never reach the gateway. No line carries a token or payload bytes.
 - **Quick check after deploy:**
 
   ```sh
