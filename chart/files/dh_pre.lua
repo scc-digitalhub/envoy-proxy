@@ -61,6 +61,12 @@ function DH.configure(config, headers)
     if type(config.debug) ~= "boolean" then
         config_error("debug", "true or false")
     end
+    if type(config.tunnel_enabled) ~= "boolean" then
+        config_error("tunnel_enabled", "true or false")
+    end
+    if type(config.target_namespace) ~= "string" then
+        config_error("target_namespace", "a string (empty: bare hosts are left to the pod's DNS)")
+    end
     local endpoint = str("proxy_endpoint")
 
     return {
@@ -83,6 +89,12 @@ function DH.configure(config, headers)
         auth_cookie = headers.auth_cookie,
         -- Extra allowed upstream hosts (exact name, optionally .<local_domain>).
         whitelisted_hosts = list("whitelisted_hosts"),
+        -- Namespace appended to bare target hosts before resolution ("": none).
+        target_namespace = config.target_namespace,
+        -- TCP tunnels: the tunnel host (tunnel.<proxy host>), answered by the
+        -- tunnel branch whether tunnels are enabled or not.
+        tunnel_enabled = config.tunnel_enabled,
+        tunnel_host = str("tunnel_host"),
         -- Scheme of the public URL: the /auth redirect, and the auth cookie
         -- attributes (https: Secure; SameSite=None, http: SameSite=Lax).
         public_scheme = scheme,
@@ -100,7 +112,7 @@ DH.CFG = DH.configure(require("dh_config"), require("dh_headers"))
 DH.REQUEST_HEADERS = {
     ":method", ":path", ":authority",
     "authorization", "cookie", "origin", "content-type", "content-length",
-    "access-control-request-method",
+    "access-control-request-method", "upgrade", "sec-websocket-protocol",
     "x-proxy-url", "x-proxy-host", "x-proxy-port", "x-proxy-method",
     "x-proxy-forwarded-host",
     "x-dh-test-panic",
@@ -184,7 +196,143 @@ function DH.is_allowed_host(host, cfg)
         end
     end
 
+    return DH.is_service_name(base)
+end
+
+-- True if base is a DigitalHub service name: s- followed by lowercase
+-- letters, digits and -, at most 63 characters, not ending in -.
+function DH.is_service_name(base)
     return #base <= 63 and string.match(base, "^s%-[a-z0-9%-]+$") ~= nil and string.sub(base, -1) ~= "-"
+end
+
+-- The address to resolve for a routed target (<host>[:<port>]) whose host is
+-- bare (no "."): <host>.<target_namespace>:<port>, port 80 by default. nil
+-- when target_namespace is empty or the host is qualified: the dynamic forward
+-- proxy then resolves the target itself. Host and :authority stay as they are.
+function DH.qualified_target(target, cfg)
+    if cfg.target_namespace == "" then
+        return nil
+    end
+    local host, port = string.match(target, "^([^:]+):?(.*)$")
+    if host == nil or string.find(host, ".", 1, true) then
+        return nil
+    end
+    if port == "" then
+        port = "80"
+    end
+    return host .. "." .. cfg.target_namespace .. ":" .. port
+end
+
+-- --- Tunnel targets (docs/tunnel-protocol.md, Opening a tunnel) ---
+-- The same algorithm as ParseTunnelQuery in internal/hostpolicy (Go), step by
+-- step: both run test/vectors/targets.json.
+
+local MAX_TARGET = 255 -- characters, after percent-decoding
+local MAX_LABEL = 63
+
+-- Percent-decodes s once: %XX with two hex digits; "+" stays "+". Returns nil
+-- for a "%" not followed by two hex digits. (DH.urldecode, for forms, differs.)
+function DH.percent_decode_strict(s)
+    if not string.find(s, "%", 1, true) then
+        return s
+    end
+    local out, i, n = {}, 1, #s
+    while i <= n do
+        local c = string.sub(s, i, i)
+        if c == "%" then
+            local hex = string.sub(s, i + 1, i + 2)
+            if not string.match(hex, "^[0-9A-Fa-f][0-9A-Fa-f]$") then
+                return nil
+            end
+            table.insert(out, string.char(tonumber(hex, 16)))
+            i = i + 3
+        else
+            table.insert(out, c)
+            i = i + 1
+        end
+    end
+    return table.concat(out)
+end
+
+-- True if host is one or more labels of ASCII letters, digits and -, each
+-- 1-63 characters, separated by single dots.
+local function tunnel_host_syntax(host)
+    if host == "" or string.find(host, "^%.") or string.find(host, "%.$") or string.find(host, "..", 1, true) then
+        return false
+    end
+    for label in string.gmatch(host, "[^.]+") do
+        if #label > MAX_LABEL or not string.match(label, "^[A-Za-z0-9%-]+$") then
+            return false
+        end
+    end
+    return true
+end
+
+-- A tunnel port: 1 to 5 digits, no leading zero, 1-65535. Returns the number or nil.
+local function tunnel_port(p)
+    if not string.match(p, "^[1-9][0-9]?[0-9]?[0-9]?[0-9]?$") then
+        return nil
+    end
+    local n = tonumber(p)
+    if n > 65535 then
+        return nil
+    end
+    return n
+end
+
+-- Parses the raw query of a tunnel request. It must be exactly
+-- target=<value>; the value is percent-decoded once, at most 255 characters,
+-- and <host>:<port> with nothing normalised. The host must then be a service
+-- name, optionally .<local_domain>; whitelisted hosts are not tunnel targets.
+-- Returns host, port; or nil, "400" (malformed) or nil, "403" (not allowed).
+function DH.parse_tunnel_query(query, cfg)
+    if string.sub(query, 1, 7) ~= "target=" then
+        return nil, "400"
+    end
+    local value = string.sub(query, 8)
+    -- Bound the work before decoding: each decoded byte takes at most 3.
+    if value == "" or #value > 3 * MAX_TARGET or string.find(value, "[&;]") then
+        return nil, "400"
+    end
+    local decoded = DH.percent_decode_strict(value)
+    if decoded == nil or #decoded > MAX_TARGET then
+        return nil, "400"
+    end
+    local host, port = string.match(decoded, "^([^:]*):(.*)$")
+    if host == nil or not tunnel_host_syntax(host) then
+        return nil, "400"
+    end
+    local n = tunnel_port(port)
+    if n == nil then
+        return nil, "400"
+    end
+    local base, suffix = string.match(host, "^([^.]+)%.(.+)$")
+    if base == nil then
+        base = host
+    elseif suffix ~= cfg.local_domain then
+        return nil, "403"
+    end
+    if not DH.is_service_name(base) then
+        return nil, "403"
+    end
+    return host, n
+end
+
+-- True if a comma-separated header value has token (spaces and tabs around
+-- elements ignored; case-insensitive if ci). A nil value has nothing.
+function DH.list_has(value, token, ci)
+    if value == nil then
+        return false
+    end
+    if ci then
+        value, token = string.lower(value), string.lower(token)
+    end
+    for e in string.gmatch(value, "[^,]+") do
+        if string.match(e, "^[ \t]*(.-)[ \t]*$") == token then
+            return true
+        end
+    end
+    return false
 end
 
 -- URL-decode a percent-encoded string ("+" is a space).
@@ -316,6 +464,44 @@ function DH.wants_body(req, cfg)
     return is_auth_endpoint(authority, path, cfg) and is_form_with_body(req)
 end
 
+-- Tunnel host (docs/tunnel-protocol.md). Checks, in order: tunnels enabled
+-- (503 with x-dh-tunnel-error: disabled), an Authorization header as received
+-- (401: the auth cookie is never accepted here), no Origin (403), path
+-- /v1/tcp (404 otherwise), a GET WebSocket upgrade
+-- (400), dh-tcp.v1 offered (400), the target (400 or 403). A request that
+-- passes goes on unchanged: the gateway reads the target from the URL and
+-- checks it again. Messages match the gateway's.
+function DH.decide_tunnel(req, cfg, action, respond)
+    if not cfg.tunnel_enabled then
+        return respond("503", { ["x-dh-tunnel-error"] = "disabled" }, "tunnels disabled")
+    end
+    if hdr(req, "authorization") == nil then
+        return respond("401", nil, "bearer token required")
+    end
+    if hdr(req, "origin") ~= nil then
+        return respond("403", nil, "Origin not allowed")
+    end
+    -- A request without :path raises here: the wrapper answers 500.
+    local path, query = string.match(hdr(req, ":path"), "^([^?]*)%??(.*)$")
+    if path ~= "/v1/tcp" then
+        return respond("404", nil, "not found")
+    end
+    if hdr(req, ":method") ~= "GET" or not DH.list_has(hdr(req, "upgrade"), "websocket", true) then
+        return respond("400", nil, "not a WebSocket upgrade")
+    end
+    if not DH.list_has(hdr(req, "sec-websocket-protocol"), "dh-tcp.v1", false) then
+        return respond("400", nil, "dh-tcp.v1 not offered")
+    end
+    local host, err = DH.parse_tunnel_query(query, cfg)
+    if host == nil then
+        if err == "403" then
+            return respond("403", nil, "target not allowed")
+        end
+        return respond("400", nil, "malformed target")
+    end
+    return action
+end
+
 -- The routing decision. Returns an action:
 --   ops      ordered header operations: { "add"|"replace"|"remove", name, value }
 --   respond  nil, or { headers = {...}, body = "..." } to answer directly
@@ -348,6 +534,15 @@ function DH.decide(req, cfg)
     if hdr(req, ":method") == "CONNECT" then
         return respond("405", nil, "CONNECT not supported")
     end
+
+    -- Tunnel host: before any other logic, and never with the auth cookie
+    -- copied into Authorization.
+    local authority = hdr(req, ":authority")
+    if authority ~= nil and string.match(authority, "^([^:]+)") == cfg.tunnel_host then
+        log("process tunnel request")
+        return DH.decide_tunnel(req, cfg, action, respond)
+    end
+
     -- Method override: only plain request methods. OPTIONS would skip the JWT
     -- check (it runs after this filter), CONNECT/TRACE are never proxied.
     local override = hdr(req, "x-proxy-method")
@@ -359,7 +554,6 @@ function DH.decide(req, cfg)
     local proxy_host = hdr(req, "x-proxy-host")
     local proxy_port = hdr(req, "x-proxy-port")
     local proxy_method = override and string.upper(override)
-    local authority = hdr(req, ":authority")
     local proxy_authorization = hdr(req, "authorization")
     local proxy_origin = hdr(req, "origin")
 
@@ -486,8 +680,10 @@ function DH.decide(req, cfg)
     end
 
     -- Explicit target modes set the target (and whether a loopback origin
-    -- may be declared) for the forwarded headers.
+    -- may be declared) for the forwarded headers. Every mode sets the routed
+    -- target (<host>[:<port>]), for the bare-host qualification.
     local fwd_target, fwd_loopback = nil, false
+    local route_target
 
     if proxy_url ~= nil then
         -- Browser mode: full URL
@@ -506,6 +702,7 @@ function DH.decide(req, cfg)
         op("replace", ":scheme", "http")
         op("replace", ":path", upstream_path)
         fwd_target = upstream_host
+        route_target = upstream_host
     elseif proxy_host ~= nil then
         -- Browser mode: explicit host override; x-proxy-port applies when the host has no port.
         log("process explicit host request: " .. proxy_host)
@@ -527,6 +724,7 @@ function DH.decide(req, cfg)
         op("replace", ":scheme", "http")
         fwd_target = upstream
         fwd_loopback = true
+        route_target = upstream
     else
         -- Native forward proxy mode
         log("process native forward proxy")
@@ -556,11 +754,21 @@ function DH.decide(req, cfg)
             op("replace", ":authority", upstream)
             op("replace", "host", upstream)
             op("replace", ":scheme", "http")
+            route_target = upstream
         else
             if not allowed(authority) then
                 return respond("403", nil, "Forbidden upstream host")
             end
+            route_target = authority
         end
+    end
+
+    -- Bare target host with targetNamespace set: the address to resolve, for
+    -- the set_filter_state filter (envoy.upstream.dynamic_host). Host and
+    -- :authority keep the bare name.
+    local qualified = DH.qualified_target(route_target, cfg)
+    if qualified ~= nil then
+        op("replace", "x-dh-target", qualified)
     end
 
     -- Optional method override

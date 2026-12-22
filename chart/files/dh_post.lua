@@ -6,7 +6,8 @@
 -- Guarantees user credentials never reach workloads and sets identity:
 --   * removes credential, proxy-control and internal headers (dh_headers.lua);
 --   * removes only the auth cookie pair from `cookie`, keeping the user's others;
---   * sets x-dh-user from the verified JWT payload (removed if there is none).
+--   * sets x-dh-user and x-dh-expires from the verified JWT payload (each
+--     removed if the payload doesn't provide it).
 -- Nothing else is touched. FAILS CLOSED: any error answers 500.
 
 local HEADERS = require("dh_headers")
@@ -53,11 +54,14 @@ function DHPOST.strip_cookie(value, name)
     return true, table.concat(kept, "; ")
 end
 
--- The authenticated user from the jwt_authn payload: preferred_username, else sub.
--- (verify) metadata namespace/key against a running Envoy.
-function DHPOST.user(stream_info, cfg)
+-- The verified JWT payload stored by jwt_authn, or nil.
+function DHPOST.payload(stream_info, cfg)
     local md = stream_info:dynamicMetadata():get(cfg.jwt_metadata_ns)
-    local payload = md and md[cfg.jwt_payload_key]
+    return md and md[cfg.jwt_payload_key]
+end
+
+-- The authenticated user: preferred_username, else sub.
+function DHPOST.user(payload)
     if payload == nil then
         return nil
     end
@@ -68,6 +72,17 @@ function DHPOST.user(stream_info, cfg)
         end
     end
     return nil
+end
+
+-- The token's exp as a decimal integer (Unix seconds), or nil. jwt_authn
+-- stores numbers as floating point: only a whole number in (0, 2^53) is
+-- accepted, and it is formatted with %d (tostring may print an exponent).
+function DHPOST.expires(payload)
+    local exp = payload and payload.exp
+    if type(exp) ~= "number" or exp ~= exp or exp <= 0 or exp >= 2 ^ 53 or exp ~= math.floor(exp) then
+        return nil
+    end
+    return string.format("%d", exp)
 end
 
 function DHPOST.apply(handle, cfg)
@@ -86,11 +101,17 @@ function DHPOST.apply(handle, cfg)
         end
     end
 
-    local user = DHPOST.user(handle:streamInfo(), cfg)
-    if user ~= nil then
-        headers:replace("x-dh-user", user)
-    else
-        headers:remove("x-dh-user")
+    local payload = DHPOST.payload(handle:streamInfo(), cfg)
+    local identity = {
+        { "x-dh-user", DHPOST.user(payload) },
+        { "x-dh-expires", DHPOST.expires(payload) },
+    }
+    for _, h in ipairs(identity) do
+        if h[2] ~= nil then
+            headers:replace(h[1], h[2])
+        else
+            headers:remove(h[1])
+        end
     end
 end
 

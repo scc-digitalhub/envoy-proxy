@@ -40,6 +40,13 @@ localDomain: ""
 # or as <name>.<localDomain>. May be [].
 whitelistedHosts: []
 
+# Namespace appended to bare target hosts (no ".") before they are resolved,
+# for HTTP and tunnels: s-<name> is resolved as s-<name>.<targetNamespace>.
+# Workloads still receive the bare name in Host. Empty: bare hosts are
+# resolved by the pod's DNS, i.e. in the proxy's own namespace. Usually equal
+# to localDomain when set.
+targetNamespace: ""
+
 # Timeouts of proxied requests, in seconds ("<n>s"). They apply to plain
 # requests, streamed responses (SSE, chunked, LLM completions) and WebSockets
 # alike. Whatever fronts the proxy (Gateway, Ingress) needs timeouts at least
@@ -67,6 +74,18 @@ core:
   # Required, e.g. digitalhub-core.
   host: ""
   port: 8080
+
+# --- TCP tunnels (docs/tunnel-protocol.md) ----------------------------------
+
+tunnel:
+  # When true, tunnel.<proxyEndpoint> accepts TCP tunnels (WebSocket,
+  # dh-tcp.v1) to s-<name> services on any port, for any user with a valid
+  # token (docs/security.md). When false, that host answers 503 with
+  # X-DH-Tunnel-Error: disabled. The host is covered by the *.<proxyEndpoint>
+  # DNS record, certificate and route.
+  enabled: false
+  # Port of the tunnel gateway sidecar, on 127.0.0.1 inside the pod.
+  port: 8082
 
 # --- Kubernetes -------------------------------------------------------------
 

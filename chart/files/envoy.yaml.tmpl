@@ -4,6 +4,7 @@
   Never hardcode an environment value here: add it to values.yaml.
 */ -}}
 {{- $proxyHost := include "proxy.host" . }}
+{{- $tunnelHost := include "proxy.tunnelHost" . }}
 admin:
   address:
     socket_address: { address: 127.0.0.1, port_value: 9901 }
@@ -39,6 +40,42 @@ static_resources:
           route_config:
             name: local_route
             virtual_hosts:
+            {{- if .Values.tunnel.enabled }}
+            # TCP tunnels (docs/tunnel-protocol.md): GET /v1/tcp, a WebSocket
+            # upgrade, to the tunnel gateway sidecar. No CORS policy, no
+            # buffering. dh_pre checks every request first, and answers any
+            # other path with 404; without this vhost (tunnels disabled), it
+            # answers the host with 503.
+            - name: tunnel
+              domains: [{{ $tunnelHost | quote }}, {{ printf "%s:*" $tunnelHost | quote }}]
+              typed_per_filter_config:
+                envoy.filters.http.buffer:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                  disabled: true
+              routes:
+              - match: { path: "/v1/tcp" }
+                route:
+                  cluster: tunnel_gateway
+                  # A session lasts until the token expires (the gateway closes
+                  # it); pings every 20s keep the idle timer from firing.
+                  timeout: 0s
+                  idle_timeout: {{ .Values.timeouts.idle }}
+                  upgrade_configs:
+                  - upgrade_type: websocket
+              # Any other path: dh_pre answers 404. The route still allows
+              # upgrades, because Envoy refuses an upgrade on a route without
+              # them (403) before any filter runs. Backstop: the path is
+              # rewritten to one the gateway answers with 404.
+              - match: { prefix: "/" }
+                route:
+                  cluster: tunnel_gateway
+                  timeout: 5s
+                  regex_rewrite:
+                    pattern: { regex: "^.*$" }
+                    substitution: "/not-found"
+                  upgrade_configs:
+                  - upgrade_type: websocket
+            {{- end }}
             # The proxy host: /auth (exact path, the only buffered route), then the default route.
             - name: proxy_endpoint
               domains: [{{ $proxyHost | quote }}, {{ printf "%s:*" $proxyHost | quote }}]
@@ -122,13 +159,29 @@ static_resources:
                   prefix: "/"
                 requires:
                   provider_name: "dhcore"
+          # Bare target hosts with targetNamespace set: dh_pre puts the address
+          # to resolve (<host>.<namespace>:<port>) in x-dh-target; the dynamic
+          # forward proxy resolves that instead of Host, which stays bare.
+          # Nothing set: the filter state stays empty and Host is resolved.
+          - name: envoy.filters.http.set_filter_state
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.filters.http.set_filter_state.v3.Config
+              on_request_headers:
+              - object_key: envoy.upstream.dynamic_host
+                skip_if_empty: true
+                format_string:
+                  omit_empty_values: true
+                  text_format_source:
+                    inline_string: "%REQ(x-dh-target)%"
           - name: envoy.filters.http.dynamic_forward_proxy
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+              allow_dynamic_host_from_filter_state: true
               dns_cache_config:
                 name: dynamic_forward_proxy_cache_config
                 dns_lookup_family: V4_ONLY
-          # Strips credentials/internal headers and sets x-dh-user, right before upstream.
+          # Strips credentials/internal headers and sets x-dh-user and
+          # x-dh-expires, right before upstream.
           - name: dh-post
             typed_config:
               "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
@@ -179,6 +232,21 @@ static_resources:
               socket_address:
                 address: {{ .Values.core.host | quote }}
                 port_value: {{ .Values.core.port | int }}
+  {{- if .Values.tunnel.enabled }}
+  # The tunnel gateway sidecar (HTTP/1.1 on loopback).
+  - name: tunnel_gateway
+    type: STATIC
+    connect_timeout: 1s
+    load_assignment:
+      cluster_name: tunnel_gateway
+      endpoints:
+      - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address:
+                address: 127.0.0.1
+                port_value: {{ .Values.tunnel.port | int }}
+  {{- end }}
   - name: dynamic_forward_proxy_cluster
     lb_policy: CLUSTER_PROVIDED
     connect_timeout: 5s

@@ -15,16 +15,18 @@ return {
     -- (x-proxy-host mode); it takes priority over x-forwarded-host.
     proxy_control = { "x-proxy-url", "x-proxy-host", "x-proxy-port", "x-proxy-method", "x-proxy-forwarded-host" },
 
-    -- Internal headers: reserved for the proxy's own use (only the test hook is
-    -- used today). Client copies stripped by dh_pre at entry; stripped before
-    -- upstream by dh_post.
-    internal = { "x-dh-target", "x-dh-protocol", "x-dh-auth-source", "x-dh-tunnel-target", "x-dh-test-panic" },
+    -- Internal headers: reserved for the proxy's own use. x-dh-target carries
+    -- the qualified address of a bare host (targetNamespace); x-dh-protocol and
+    -- x-dh-auth-source are reserved for authorization; x-dh-test-panic is the
+    -- unit tests' hook. Client copies stripped by dh_pre at entry; stripped
+    -- before upstream by dh_post.
+    internal = { "x-dh-target", "x-dh-protocol", "x-dh-auth-source", "x-dh-test-panic" },
 
     -- Identity headers: client copies stripped by dh_pre at entry; set by the
-    -- proxy and forwarded to workloads. x-dh-user is set by dh_post from the
-    -- verified JWT; x-dh-project and x-dh-run are reserved for per-user
-    -- authorization.
-    identity = { "x-dh-user", "x-dh-project", "x-dh-run" },
+    -- proxy and forwarded to workloads. x-dh-user and x-dh-expires (the
+    -- token's exp, Unix seconds) are set by dh_post from the verified JWT;
+    -- x-dh-project and x-dh-run are reserved for per-user authorization.
+    identity = { "x-dh-user", "x-dh-expires", "x-dh-project", "x-dh-run" },
 
     -- Forwarded headers: set by dh_pre on every routed request (the public
     -- host, scheme and port the client asked for), replacing any value received.

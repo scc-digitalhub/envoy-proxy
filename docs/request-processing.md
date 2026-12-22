@@ -12,10 +12,11 @@ the ones used in `chart/files/envoy.yaml.tmpl`, `chart/files/dh_pre.lua` and
 | `health` | `health.port` (8081) | Envoy's standard `health_check` filter on `health.path` (`/ready`); other paths 404. Used by the Kubernetes probes. |
 | admin | 127.0.0.1:9901 | Envoy admin, reachable only from inside the pod |
 
-Two virtual hosts on `listener_0`:
+Virtual hosts on `listener_0`:
 
 | Virtual host | Domains | Routes |
 |---|---|---|
+| `tunnel` (only with `tunnel.enabled`) | `tunnel.<proxy host>`, `tunnel.<proxy host>:*` | `path: /v1/tcp` to the tunnel gateway, then a catch-all (see [Tunnel host](#tunnel-host)) |
 | `proxy_endpoint` | `<proxy host>`, `<proxy host>:*` | `path: /auth` (exact; the only route with request buffering), then the default route |
 | `workloads` | `*` | the default route |
 
@@ -30,10 +31,22 @@ The `/auth` route has a fixed 15s timeout; `dh_pre` always answers it itself.
 
 `<proxy host>` is `proxyEndpoint` without its port, if it has one.
 
+### Tunnel host
+
+TCP tunnels ([tunnel-protocol.md](tunnel-protocol.md)) use the host
+`tunnel.<proxy host>`. With `tunnel.enabled`, its virtual host has two routes,
+both with WebSocket upgrades enabled, buffering disabled and no CORS policy:
+
+- `path: /v1/tcp` → cluster `tunnel_gateway`, the gateway sidecar on `127.0.0.1:<tunnel.port>` (HTTP/1.1). `timeout: 0s`: a session ends at the token's expiry, closed by the gateway. `idle_timeout`: `timeouts.idle`; the gateway's pings (every 20s) keep it from firing.
+- any other path: `dh_pre` answers `404` before anything is forwarded. The route still allows upgrades, because Envoy refuses an upgrade on a route without them (an empty `403`) before any filter runs. As a backstop it rewrites the path to `/not-found`, which the gateway answers with `404`: Envoy forwards no other path of the gateway.
+
+Without `tunnel.enabled` there is no such virtual host: the host falls into
+`workloads`, and `dh_pre` answers it with `503`.
+
 ## Filter chain
 
 ```
-buffer → dh_pre → cors → jwt_authn → dynamic_forward_proxy → dh_post → router
+buffer → dh_pre → cors → jwt_authn → set_filter_state → dynamic_forward_proxy → dh_post → router
 ```
 
 | Filter | Role |
@@ -42,8 +55,9 @@ buffer → dh_pre → cors → jwt_authn → dynamic_forward_proxy → dh_post �
 | `dh_pre` (Lua) | Routing decision, `/auth`, host filter, entry stripping of spoofed headers. Answers directly when it rejects a request. |
 | `cors` | Answers **every** CORS preflight itself (`forward_not_matching_preflights: false`). Allow headers are sent only for allowed origins. Adds CORS headers to proxied responses. |
 | `jwt_authn` | Validates the core token (provider `dhcore`: issuer, audience, JWKS from core). Stores the payload in dynamic metadata (`jwt_payload`). |
-| `dynamic_forward_proxy` | Resolves the (rewritten) `:authority` through DNS. |
-| `dh_post` (Lua) | Strips credentials and internal headers and sets `x-dh-user` (see [dh_post](#dh_post)). |
+| `set_filter_state` | Copies `x-dh-target`, when `dh_pre` set it, into the filter state `envoy.upstream.dynamic_host` (see [Bare hosts](#bare-hosts)). Nothing otherwise (`skip_if_empty`). |
+| `dynamic_forward_proxy` | Resolves the (rewritten) `:authority` through DNS, or the filter state's `host:port` when set (`allow_dynamic_host_from_filter_state`). Does nothing on the tunnel routes (static cluster). |
+| `dh_post` (Lua) | Strips credentials and internal headers and sets `x-dh-user` and `x-dh-expires` (see [dh_post](#dh_post)). |
 | `router` | Forwards upstream. |
 
 ### Token requirement (`jwt_authn` rules)
@@ -60,7 +74,8 @@ Evaluated in order:
 The token comes from the `Authorization: Bearer` header, and only from there
 (the provider's `from_headers`; no query parameter or other location).
 Browsers have only the `auth` cookie, so `dh_pre` copies it into
-`Authorization` first. The
+`Authorization` first, except on the tunnel host, which accepts only the
+header. The
 `Authorization` header (forwarded or not, see `jwt_authn` `forward: false`)
 never reaches the upstream: `dh_post` removes it anyway.
 
@@ -99,20 +114,22 @@ In order:
 
 1. **Test hook.** Only with `test_hooks = true`, which only the unit tests' config sets (rendered configs never do): `x-dh-test-panic` raises an error.
 2. **CONNECT** → `405 CONNECT not supported`.
-3. **Method override.** `X-Proxy-Method` must be GET, HEAD, POST, PUT, PATCH or DELETE, otherwise `400`. OPTIONS, CONNECT and TRACE can't be smuggled in.
-4. **Cookie to header.** Without `Authorization`, the `auth` cookie value (exact name) becomes `Authorization: Bearer <value>`.
-5. **CORS preflight** (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) → left to the `cors` filter, which answers it. Any other `OPTIONS` continues like a normal request.
-6. **`/auth` on the proxy host** → the [login endpoint](#auth).
-7. **Routing**, first match wins:
+3. **Tunnel host** (`tunnel.<proxy host>`, any port) → the [tunnel checks](#tunnel-checks), and nothing below. In particular the `auth` cookie is never copied into `Authorization` on this host.
+4. **Method override.** `X-Proxy-Method` must be GET, HEAD, POST, PUT, PATCH or DELETE, otherwise `400`. OPTIONS, CONNECT and TRACE can't be smuggled in.
+5. **Cookie to header.** Without `Authorization`, the `auth` cookie value (exact name) becomes `Authorization: Bearer <value>`.
+6. **CORS preflight** (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) → left to the `cors` filter, which answers it. Any other `OPTIONS` continues like a normal request.
+7. **`/auth` on the proxy host** → the [login endpoint](#auth).
+8. **Routing**, first match wins:
    - `X-Proxy-URL` (`http://` URLs only): target = URL host, path = URL path.
    - `X-Proxy-Host`: target = header value. `X-Proxy-Port` is appended when the host has no port; it must be a valid port.
    - Subdomain: `Host` = `<label>.<proxy host>`, with a single label. `<label>` is `<svc>` or `<svc>--<port>`.
    - Native: the `Host` itself is the target.
 
    The target must pass the [host filter](#host-filter), otherwise `403 Forbidden upstream host`. On success, `:authority` and `host` are set to the target and `:scheme` to `http` (and `:path` in URL mode).
-8. **Method override** applied (`:method`).
-9. **Control headers removed**: `x-proxy-url`, `x-proxy-host`, `x-proxy-port`, `x-proxy-method`, `x-proxy-forwarded-host`.
-10. **Forwarded headers**: they describe the public origin of the service, as the client reaches it.
+9. **Bare host**: with `targetNamespace` set, a target whose host has no `.` gets `x-dh-target` (see [Bare hosts](#bare-hosts)).
+10. **Method override** applied (`:method`).
+11. **Control headers removed**: `x-proxy-url`, `x-proxy-host`, `x-proxy-port`, `x-proxy-method`, `x-proxy-forwarded-host`.
+12. **Forwarded headers**: they describe the public origin of the service, as the client reaches it.
     - Removed: `forwarded`, `x-forwarded-prefix`.
     - Set, replacing any value received, to the first origin that applies:
       1. **Loopback origin** (`X-Proxy-Host` mode only): a local client, such as a CLI port-forward, declares where the user is browsing, in `x-proxy-forwarded-host` and `x-forwarded-host` (same value, `<host>[:<port>]`). `x-proxy-forwarded-host` decides when present: front ends leave it alone, while they may overwrite `x-forwarded-host`. Without it, `x-forwarded-host` is evaluated. Kept only if the host is `localhost`, `127.0.0.1` or `[::1]`, with an optional valid port. The scheme is always `http` (a local forward serves plain http; `x-forwarded-proto` is not read), and the port defaults to 80.
@@ -122,6 +139,48 @@ In order:
       `x-forwarded-host` is the origin's host (with its port, when explicit), `x-forwarded-proto` its scheme, and `x-forwarded-port` its port (the default port of the scheme when none is explicit: 443 or 80).
 
     The values workloads receive always come from `dh_pre`. Envoy sets `x-forwarded-proto` on arrival when it is missing, and `dh_pre` replaces it; it adds no `x-forwarded-host` (the host rewrite happens in Lua, not in a route's `host_rewrite`). The lists are in `chart/files/dh_headers.lua` (`forwarded`, `forwarded_strip`).
+
+### Tunnel checks
+
+On the tunnel host, `dh_pre` checks, in order:
+
+1. `tunnel.enabled` → otherwise `503 tunnels disabled`, with `x-dh-tunnel-error: disabled`. Nothing else is checked.
+2. An `Authorization` header, as received → otherwise `401 bearer token required`, with or without the `auth` cookie. Whether the token is valid is `jwt_authn`'s check, after `dh_pre`.
+3. No `Origin` header → otherwise `403 Origin not allowed`: tunnel clients are not browsers.
+4. Path `/v1/tcp` → otherwise `404 not found`.
+5. `GET` with `Upgrade: websocket` (case-insensitive) → otherwise `400 not a WebSocket upgrade`.
+6. `Sec-WebSocket-Protocol` lists `dh-tcp.v1` (other names are ignored) → otherwise `400 dh-tcp.v1 not offered`.
+7. The query is a valid [tunnel target](#tunnel-target) → otherwise `400 malformed target` or `403 target not allowed`.
+
+A request that passes goes on unchanged: no header is added, removed or
+rewritten. `jwt_authn` then requires a valid token, `dh_post` sets the identity
+headers, and the gateway reads the target from the URL and checks it again
+with the same rules, before it connects. The gateway's messages are the same.
+
+### Tunnel target
+
+`DH.parse_tunnel_query` parses the raw query string by hand, with the same
+steps as the gateway (`internal/hostpolicy`); both run
+`test/vectors/targets.json`:
+
+1. The query is exactly `target=<value>`: one parameter, appearing once, with nothing else.
+2. `<value>` is percent-decoded once: `%XX` with two hex digits, `+` stays `+`; any other `%` is refused. At most 255 characters after decoding.
+3. It must be `<host>:<port>`, with nothing normalised: `host` is labels of ASCII letters, digits and `-` (1–63 each) separated by single dots; `port` is 1–5 digits with no leading zero, 1–65535. Otherwise `400`.
+4. `host` must be a service name, `s-<name>` (as in the host filter), optionally followed by `.<localDomain>`. `whitelistedHosts` don't apply to tunnels. Otherwise `403`.
+
+`DH.urldecode`, used for `/auth` forms, is not used here: it turns `+` into a
+space and leaves a malformed escape as it is.
+
+### Bare hosts
+
+The proxy runs in the namespace of the workloads, so a bare host (`s-<name>`,
+no `.`) is normally resolved there by the pod's DNS. With `targetNamespace`
+set, bare hosts are resolved in that namespace instead, for HTTP and tunnels:
+
+- HTTP: `dh_pre` sets `x-dh-target: <host>.<targetNamespace>:<port>` (the port always explicit, 80 by default). The `set_filter_state` filter copies it into `envoy.upstream.dynamic_host`, and the dynamic forward proxy resolves and connects to that address. `:authority` and `host` keep the bare name, so the workload sees the same `Host` as before. `x-dh-target` is an internal header: client copies are stripped at entry, and `dh_post` removes it before upstream.
+- Tunnels: the gateway (`TARGET_NAMESPACE`) qualifies a bare target the same way before it connects.
+
+Qualified hosts (`s-<name>.<localDomain>`) are left as they are.
 
 ### Host filter
 
@@ -157,7 +216,11 @@ Reached with any path `/auth` (query string allowed) on the proxy host:
 
 `envoy_on_response` adds `x-served-by: envoy-proxy` to every response. On a
 503 it adds `x-503-origin`: `upstream` if the upstream answered, otherwise
-`envoy-or-gateway`.
+`envoy-or-gateway`. It changes nothing else: `x-dh-tunnel-error` and the
+body pass through. On the tunnel host the gateway's 503s are marked
+`envoy-or-gateway` too, because Envoy doesn't add
+`x-envoy-upstream-service-time` to an upgrade request's response:
+`x-dh-tunnel-error` is the signal there.
 
 ## dh_post
 
@@ -165,7 +228,11 @@ Last filter before the router, after `jwt_authn`:
 
 1. Remove the credential, proxy-control and internal headers (`chart/files/dh_headers.lua`).
 2. In `cookie`, remove only the `auth=…` pair. If there is no such pair, the header is left byte-for-byte untouched. If nothing else is left, the header is removed.
-3. Set `x-dh-user` from the verified JWT payload: `preferred_username`, else `sub`; strings only. Without a verified payload, `x-dh-user` is removed.
+3. Set `x-dh-user` from the verified JWT payload: `preferred_username`, else `sub`; strings only.
+4. Set `x-dh-expires` from the payload's `exp`: Unix seconds as a decimal integer, only for a whole number between 0 and 2^53 (`jwt_authn` stores numbers as floating point).
+
+Each identity header is removed when the payload doesn't provide it, or when
+there is no verified payload. The tunnel gateway requires both.
 
 Any error → `500 proxy error`.
 
@@ -175,12 +242,14 @@ Any error → `500 proxy error`.
 |---|---|
 | 200 | CORS preflight (answered by the `cors` filter); `/ready` on the health port |
 | 303 | `/auth` success |
-| 400 | Invalid `X-Proxy-Method`; `/auth` without a target, with an empty URL host, an invalid token or port; invalid `X-Proxy-Port` |
-| 401 | Missing or invalid core token (`jwt_authn`) |
-| 403 | Target rejected by the host filter; `/auth` from a disallowed `Origin` |
+| 400 | Invalid `X-Proxy-Method`; `/auth` without a target, with an empty URL host, an invalid token or port; invalid `X-Proxy-Port`; tunnel host: not a WebSocket upgrade, `dh-tcp.v1` not offered, malformed target |
+| 401 | Missing or invalid core token (`jwt_authn`); tunnel host: no `Authorization` header (`dh_pre`) |
+| 403 | Target rejected by the host filter; `/auth` from a disallowed `Origin`; tunnel host: `Origin` present, target not allowed |
+| 404 | Tunnel host: a path other than `/v1/tcp` |
 | 405 | CONNECT; `/auth` with a method other than POST |
 | 500 | Internal error in `dh_pre` or `dh_post` (fail closed): body `proxy error` |
 | 503 / 504 | Upstream unreachable / no complete response within `timeouts.request` (when set); see `x-503-origin` |
+| 503 with `x-dh-tunnel-error` | Tunnel host: `disabled` (`dh_pre`); `capacity`, `draining`, `target-unreachable` (the gateway) |
 | 408 | No data for `timeouts.idle` before the upstream answered. After it answered, an idle stream or WebSocket is closed instead. |
 
 ## Access log

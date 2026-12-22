@@ -90,6 +90,8 @@ config.
 | `publicScheme` | `https`, or `http` for local setups without TLS. Sets the `/auth` redirect and the cookie attributes: `https` → `Secure; SameSite=None`; `http` → `SameSite=Lax`, so the console and the proxy must then share a site (e.g. `console.localtest.me` and `*.proxy.localtest.me`). | `https` |
 | `cors.prefixOrigins` | Origin prefixes followed by a port. Keep `"http://localhost:"` if users run `dhcli proxy` (its login page runs on localhost) or a local console. May be `[]`. | `["http://localhost:"]` |
 | `whitelistedHosts` | Extra upstream hosts besides `s-<name>` services: exact names, reachable bare or as `<name>.<localDomain>`. May be `[]`. | `[]` |
+| `targetNamespace` | Namespace appended to bare target hosts (no `.`) before they are resolved, for HTTP and tunnels; workloads still receive the bare name in `Host`. Empty: bare hosts are resolved in the proxy's own namespace. Usually equal to `localDomain` when set. | `""` |
+| `tunnel.enabled` | TCP tunnels on `tunnel.<proxyEndpoint>` ([docs/tunnel-protocol.md](docs/tunnel-protocol.md)): any user with a valid token reaches any `s-<name>` service on any port ([docs/security.md](docs/security.md)). Off: that host answers `503`. The gateway sidecar isn't in the chart yet. | `false` |
 | `timeouts.request` | Total time for a response, from the end of the request (`0s`: no limit). Applies to streamed responses too: a non-zero value cuts longer streams. | `0s` |
 | `timeouts.idle` | A request, stream or WebSocket with no data in either direction for this long is closed. Raise it for WebSockets that stay quiet without pings. | `300s` |
 | `k8s.replicas` | Number of proxy pods (2+ recommended). | `2` |
@@ -104,6 +106,7 @@ config.
 |---|---|---|
 | `image` | Envoy image, `tag@sha256:digest` (the schema rejects an unpinned image). | the chart's pinned Envoy |
 | `listenPort` | Envoy listener, container and Service port. | `8080` |
+| `tunnel.port` | Port of the tunnel gateway sidecar, on `127.0.0.1` inside the pod. | `8082` |
 | `health.port`, `health.path` | Health endpoint used by the probes (Envoy's standard health check). | `8081`, `/ready` |
 | `configDir` | Where the config and Lua filters are mounted in the container. | `/etc/envoy` |
 | `jwt.jwksPath` | Core's JWKS path. | `/auth/jwks` |

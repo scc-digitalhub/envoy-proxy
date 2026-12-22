@@ -7,6 +7,9 @@ return {
     cors_exact_origins = { "http://console.test" },
     cors_origin_prefixes = { "http://localhost:" },
     whitelisted_hosts = { "kubeai" },
+    target_namespace = "",
+    tunnel_enabled = true,
+    tunnel_host = "tunnel.proxy.test",
     debug = false,
     test_hooks = true,
 }

@@ -7,6 +7,11 @@
 {{ regexReplaceAll ":[0-9]+$" .Values.proxyEndpoint "" }}
 {{- end }}
 
+{{/* Host of the tunnel endpoint: tunnel.<proxy host> (docs/tunnel-protocol.md). */}}
+{{- define "proxy.tunnelHost" -}}
+tunnel.{{ include "proxy.host" . }}
+{{- end }}
+
 {{/* Labels on every resource. The selector uses only "app" (proxy.selector). */}}
 {{- define "proxy.labels" -}}
 app: {{ .Values.k8s.name }}

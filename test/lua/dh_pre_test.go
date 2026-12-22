@@ -703,7 +703,8 @@ func TestOnResponse(t *testing.T) {
 func TestConfigure(t *testing.T) {
 	L := newState(t)
 	valid := `{ proxy_endpoint = "proxy.test:8080", public_scheme = "http", local_domain = "ns",
-		cors_exact_origins = {}, cors_origin_prefixes = { "http://localhost:" }, whitelisted_hosts = {}, debug = false }`
+		cors_exact_origins = {}, cors_origin_prefixes = { "http://localhost:" }, whitelisted_hosts = {}, debug = false,
+		target_namespace = "", tunnel_enabled = false, tunnel_host = "tunnel.proxy.test" }`
 	configure := func(override string) (*lua.LTable, error) {
 		src := "local c = " + valid + "\n" + override + "\nreturn DH.configure(c, require('dh_headers'))"
 		if err := L.DoString(src); err != nil {
@@ -726,16 +727,163 @@ func TestConfigure(t *testing.T) {
 	}
 
 	for name, override := range map[string]string{
-		"scheme ftp":           `c.public_scheme = "ftp"`,
-		"empty endpoint":       `c.proxy_endpoint = ""`,
-		"missing local_domain": `c.local_domain = nil`,
-		"origins not a list":   `c.cors_exact_origins = "http://console.test"`,
-		"empty origin":         `c.cors_origin_prefixes = { "" }`,
-		"missing whitelist":    `c.whitelisted_hosts = nil`,
-		"debug not a boolean":  `c.debug = "false"`,
+		"scheme ftp":             `c.public_scheme = "ftp"`,
+		"empty endpoint":         `c.proxy_endpoint = ""`,
+		"missing local_domain":   `c.local_domain = nil`,
+		"origins not a list":     `c.cors_exact_origins = "http://console.test"`,
+		"empty origin":           `c.cors_origin_prefixes = { "" }`,
+		"missing whitelist":      `c.whitelisted_hosts = nil`,
+		"debug not a boolean":    `c.debug = "false"`,
+		"tunnel flag missing":    `c.tunnel_enabled = nil`,
+		"no tunnel host":         `c.tunnel_host = ""`,
+		"namespace not a string": `c.target_namespace = false`,
 	} {
 		if _, err := configure(override); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+}
+
+// --- tunnel host (docs/tunnel-protocol.md) ---
+
+var tunnelReq = map[string]string{
+	":method":                "GET",
+	":path":                  "/v1/tcp?target=s-echo:22",
+	":authority":             "tunnel.proxy.test",
+	"authorization":          "Bearer tok",
+	"upgrade":                "websocket",
+	"sec-websocket-protocol": "dh-tcp.v1",
+}
+
+// The tunnel branch: a request that passes goes on unchanged (no header ops);
+// every refusal is a direct response.
+func TestTunnel(t *testing.T) {
+	L := newState(t)
+	for _, tt := range []struct {
+		name    string
+		headers map[string]string
+		status  string // "": passes
+		body    string
+	}{
+		{"valid", tunnelReq, "", ""},
+		{"port in host", with(tunnelReq, ":authority", "tunnel.proxy.test:8443"), "", ""},
+		{"several protocols, upgrade in any case", with(tunnelReq, "upgrade", "WebSocket", "sec-websocket-protocol", "dh-tcp.v2, dh-tcp.v1"), "", ""},
+		{"encoded colon", with(tunnelReq, ":path", "/v1/tcp?target=s-echo%3A22"), "", ""},
+		{"x-proxy-host ignored", with(tunnelReq, "x-proxy-host", "s-other"), "", ""},
+		{"cookie only", with(tunnelReq, "authorization", "-", "cookie", "auth=tok"), "401", "bearer token required"},
+		{"origin", with(tunnelReq, "origin", "http://console.test"), "403", "Origin not allowed"},
+		{"other path", with(tunnelReq, ":path", "/v2/tcp?target=s-echo:22"), "404", "not found"},
+		{"POST", with(tunnelReq, ":method", "POST"), "400", "not a WebSocket upgrade"},
+		{"no upgrade", with(tunnelReq, "upgrade", "-"), "400", "not a WebSocket upgrade"},
+		{"no protocol", with(tunnelReq, "sec-websocket-protocol", "-"), "400", "dh-tcp.v1 not offered"},
+		{"other protocol", with(tunnelReq, "sec-websocket-protocol", "dh-tcp.v1x"), "400", "dh-tcp.v1 not offered"},
+		{"no query", with(tunnelReq, ":path", "/v1/tcp"), "400", "malformed target"},
+		{"leading zero", with(tunnelReq, ":path", "/v1/tcp?target=s-echo:022"), "400", "malformed target"},
+		{"whitelisted host", with(tunnelReq, ":path", "/v1/tcp?target=kubeai:80"), "403", "target not allowed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := mustDecide(t, L, tt.headers, nil)
+			if tt.status == "" {
+				wantOps(t, a, nil)
+				return
+			}
+			r := wantRespond(t, a, tt.status)
+			if r.Body != tt.body || r.Headers["x-dh-tunnel-error"] != "" {
+				t.Errorf("body %q, headers %v", r.Body, r.Headers)
+			}
+			if len(a.Ops) != 0 {
+				t.Errorf("ops on a refused request:\n%s", fmtOps(a.Ops))
+			}
+		})
+	}
+
+	// Disabled: 503 with its reason, before anything else is checked.
+	setCfg(t, L, "tunnel_enabled", lua.LFalse)
+	r := wantRespond(t, mustDecide(t, L, with(tunnelReq, "authorization", "-"), nil), "503")
+	if r.Body != "tunnels disabled" || r.Headers["x-dh-tunnel-error"] != "disabled" {
+		t.Errorf("disabled: body %q, headers %v", r.Body, r.Headers)
+	}
+	setCfg(t, L, "tunnel_enabled", lua.LTrue)
+
+	// Through the wrapper: identity copies from the client are stripped, the rest is left alone.
+	s := runRequest(t, L, with(tunnelReq, "x-dh-user", "admin", "x-dh-expires", "99999999999"), nil)
+	if s.Responded != nil {
+		t.Fatalf("responded %+v", *s.Responded)
+	}
+	if !reflect.DeepEqual(s.Headers, tunnelReq) {
+		t.Errorf("headers = %v, want %v", s.Headers, tunnelReq)
+	}
+}
+
+// Tunnel targets: the same vectors as the Go gateway (internal/hostpolicy).
+func TestTargetVectors(t *testing.T) {
+	var tv struct {
+		Config struct {
+			LocalDomain      string   `json:"local_domain"`
+			WhitelistedHosts []string `json:"whitelisted_hosts"`
+		} `json:"config"`
+		Vectors []struct {
+			Query  string `json:"query"`
+			Result string `json:"result"`
+			Host   string `json:"host"`
+			Port   int    `json:"port"`
+		} `json:"vectors"`
+	}
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "test/vectors/targets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &tv); err != nil {
+		t.Fatal(err)
+	}
+	L := newState(t)
+	c := L.NewTable()
+	L.SetField(c, "local_domain", lua.LString(tv.Config.LocalDomain))
+	wl := L.NewTable()
+	for _, h := range tv.Config.WhitelistedHosts {
+		wl.Append(lua.LString(h))
+	}
+	L.SetField(c, "whitelisted_hosts", wl)
+
+	parse := L.GetField(L.GetGlobal("DH"), "parse_tunnel_query")
+	for _, v := range tv.Vectors {
+		if err := L.CallByParam(lua.P{Fn: parse, NRet: 2, Protect: true}, lua.LString(v.Query), c); err != nil {
+			t.Errorf("%q: raised %v", v.Query, err)
+			continue
+		}
+		host, second := L.Get(-2), L.Get(-1)
+		L.Pop(2)
+		var got string
+		if host == lua.LNil {
+			got = second.String()
+		} else {
+			got = "ok " + host.String() + ":" + second.String()
+		}
+		want := v.Result
+		if want == "ok" {
+			want = "ok " + v.Host + ":" + itoa(v.Port)
+		}
+		if got != want {
+			t.Errorf("%q: got %s, want %s", v.Query, got, want)
+		}
+	}
+}
+
+// With targetNamespace set, a bare target gets x-dh-target (port explicit);
+// Host stays bare, and qualified targets are left alone.
+func TestTargetNamespace(t *testing.T) {
+	L := newState(t)
+	setCfg(t, L, "target_namespace", lua.LString("workloads"))
+	target := func(addr string) []string { return []string{"replace", "x-dh-target", addr} }
+
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.proxy.test"), nil),
+		rewrite("s-echo-http.proxy.test", "s-echo-http", target("s-echo-http.workloads:80")))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http--8080.proxy.test"), nil),
+		rewrite("s-echo-http--8080.proxy.test", "s-echo-http:8080", target("s-echo-http.workloads:8080")))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "proxy.test", "x-proxy-host", "kubeai"), nil),
+		rewrite("kubeai--80.proxy.test", "kubeai", target("kubeai.workloads:80")))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http"), nil),
+		append([][]string{target("s-echo-http.workloads:80")}, native("s-echo-http", "443")...))
+	wantOps(t, mustDecide(t, L, with(base, ":authority", "s-echo-http.test-ns:8080"), nil),
+		native("s-echo-http.test-ns:8080", "8080"))
 }

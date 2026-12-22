@@ -26,3 +26,6 @@ k8s:
     tlsSecret: test-tls
     annotations:
       nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+
+tunnel:
+  enabled: true

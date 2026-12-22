@@ -13,5 +13,8 @@ return {
     cors_exact_origins = {{ include "proxy.luaList" .Values.cors.exactOrigins }},
     cors_origin_prefixes = {{ include "proxy.luaList" .Values.cors.prefixOrigins }},
     whitelisted_hosts = {{ include "proxy.luaList" .Values.whitelistedHosts }},
+    target_namespace = {{ .Values.targetNamespace | quote }},
+    tunnel_enabled = {{ .Values.tunnel.enabled }},
+    tunnel_host = {{ include "proxy.tunnelHost" . | quote }},
     debug = {{ .Values.debug }},
 }

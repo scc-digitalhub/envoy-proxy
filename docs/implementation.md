@@ -61,6 +61,13 @@ Each choice is listed with its reason, so it can be revisited knowingly.
 - Bounded resources: fixed 32 KiB buffers per direction, a 32 KiB read limit, no queue between the two directions (backpressure instead of memory), a total session limit.
 - Shutdown: on SIGTERM it refuses new tunnels (`draining`), closes its sessions with `1001`, and keeps answering until Envoy's own drain window ends.
 
+**Envoy's side of tunnels is one virtual host** (`tunnel.<proxy host>`, only with `tunnel.enabled`).
+- `dh_pre` checks every tunnel request before `jwt_authn`, with a branch of its own that runs first, so nothing of the HTTP logic (cookie copy, routing modes, forwarded headers) applies on that host.
+- The flag and the host are always in `dh_config.lua`: with tunnels off, `dh_pre` still recognises the host and answers `503 disabled`, instead of a `403` from the host filter.
+- Both routes allow WebSocket upgrades. Envoy refuses an upgrade on a route without them with an empty `403` before any filter runs, which would hide `dh_pre`'s `404` for unknown paths (the signal a client gets for an unknown protocol version).
+
+**Bare hosts are qualified through filter state** (`targetNamespace`). `dh_pre` writes `<host>.<namespace>:<port>` into the internal header `x-dh-target`; Envoy's `set_filter_state` filter turns it into `envoy.upstream.dynamic_host`, which the dynamic forward proxy resolves instead of `Host`. So the workload keeps seeing the bare `Host` it always saw, and no route or cluster depends on the namespace. The port is always explicit: with a host alone, the dynamic forward proxy connects to port 80.
+
 ## Configuration and build
 
 **One Helm chart; nothing deployed is hardcoded.**

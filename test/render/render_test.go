@@ -295,6 +295,13 @@ func TestEnvoyConfig(t *testing.T) {
 		`regex: "^proxy\\.test(:[0-9]+)?$"`,
 		`- prefix: "http://localhost:"`,
 		`- exact: "http://console.test"`,
+		// Tunnels (enabled in the test env): the vhost and the sidecar cluster.
+		`domains: ["tunnel.proxy.test", "tunnel.proxy.test:*"]`,
+		"cluster: tunnel_gateway",
+		"address: 127.0.0.1\n                port_value: 8082",
+		// Bare-host qualification: x-dh-target into the dynamic forward proxy.
+		`inline_string: "%REQ(x-dh-target)%"`,
+		"allow_dynamic_host_from_filter_state: true",
 	} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("envoy.yaml missing %q", want)
@@ -307,6 +314,9 @@ func TestEnvoyConfig(t *testing.T) {
 		`cors_exact_origins = {"http://console.test"},`,
 		`cors_origin_prefixes = {"http://localhost:"},`,
 		`debug = false,`,
+		`target_namespace = "",`,
+		`tunnel_enabled = true,`,
+		`tunnel_host = "tunnel.proxy.test",`,
 	} {
 		if !strings.Contains(lua, want) {
 			t.Errorf("dh_config.lua missing %q", want)
