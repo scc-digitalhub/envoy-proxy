@@ -437,7 +437,7 @@ func sendClose(ws *websocket.Conn, code int, reason string) {
 ## Proxy side (summary)
 
 - The request goes through the same filters as HTTP traffic: the token is verified, the target passes the host filter, and credentials are removed. A token whose expiry has passed is always answered `401`.
-- The proxy then hands the upgrade to its **tunnel gateway**, a small service running next to it and reachable only from it. The gateway receives the user name and the token's expiry, never the token. It checks the target again, connects to it, and copies bytes between the WebSocket and the TCP connection.
+- The proxy then hands the upgrade to its **tunnel gateway**, a small service running next to it and reachable only from it. The gateway receives the user name and the token's expiry, never the token. It connects to the target and copies bytes between the WebSocket and the TCP connection.
 - The target receives only the raw bytes: no HTTP request, no headers, no token.
 - The gateway closes a session when the token's expiry is reached (`4001`), and closes its sessions cleanly when the proxy instance stops (`1001`).
 - Each tunnel produces one access-log line when it closes: user, target, bytes in each direction, duration and the close code.

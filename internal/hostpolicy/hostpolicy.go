@@ -1,10 +1,11 @@
-// Package hostpolicy holds the proxy's host filter in Go, and the parsing of a
-// TCP tunnel target (docs/tunnel-protocol.md).
+// Package hostpolicy parses the target of a TCP tunnel request
+// (docs/tunnel-protocol.md) for the tunnel gateway.
 //
-// The same rules exist in Lua (chart/files/dh_pre.lua). Both implementations
-// run the shared vectors in test/vectors, so they accept and refuse the same
-// hosts and targets: if they disagreed, one side could validate one target
-// while the other dials another.
+// The grammar is the same as in Lua (chart/files/dh_pre.lua), and both
+// implementations run the shared vectors in test/vectors/targets.json, so the
+// gateway dials exactly the target the proxy checked. Which hosts may be
+// reached is decided by the proxy (dh_pre) before a request reaches the
+// gateway; this package checks syntax only.
 package hostpolicy
 
 import (
@@ -13,12 +14,9 @@ import (
 	"strings"
 )
 
-// Errors returned by ParseTunnelQuery. A malformed target is answered 400, a
-// well-formed target the policy refuses 403.
-var (
-	ErrMalformed = errors.New("malformed target")
-	ErrForbidden = errors.New("target not allowed")
-)
+// ErrMalformed is returned by ParseTunnelQuery for a query or target that
+// doesn't follow the grammar; the gateway answers it 400.
+var ErrMalformed = errors.New("malformed target")
 
 const (
 	// maxTarget is the longest target accepted, after percent-decoding.
@@ -29,81 +27,9 @@ const (
 	targetParam = "target="
 )
 
-// Policy is the host filter's configuration.
-type Policy struct {
-	// LocalDomain is the only suffix a host may carry: the namespace where
-	// DigitalHub runs workloads.
-	LocalDomain string
-	// WhitelistedHosts are extra hosts allowed for HTTP (exact names, matched
-	// after the suffix check). Tunnels ignore them.
-	WhitelistedHosts []string
-}
-
-// Allowed reports whether host, as <base>[.<localDomain>][:<port>], passes the
-// HTTP host filter. It mirrors DH.is_allowed_host in chart/files/dh_pre.lua:
-// base is s-<name> (lowercase letters, digits and '-', at most 63 characters,
-// not ending in '-') or an exact whitelisted name; the port, if any, is
-// decimal and 1-65535.
-func (p Policy) Allowed(host string) bool {
-	hostname, port, hasPort := strings.Cut(host, ":")
-	if hostname == "" || (hasPort && !validPort(port)) {
-		return false
-	}
-	return p.allowedName(hostname, p.WhitelistedHosts)
-}
-
-// allowedName applies the host rules to a host without port.
-func (p Policy) allowedName(hostname string, whitelist []string) bool {
-	base := hostname
-	// A suffix starts at the first '.', and both sides must be non-empty.
-	if i := strings.IndexByte(hostname, '.'); i > 0 && i < len(hostname)-1 {
-		base = hostname[:i]
-		if hostname[i+1:] != p.LocalDomain {
-			return false
-		}
-	}
-	for _, w := range whitelist {
-		if w == base {
-			return true
-		}
-	}
-	return serviceName(base)
-}
-
-// serviceName reports whether base is a DigitalHub service name: "s-"
-// followed by at least one lowercase letter, digit or '-', at most 63
-// characters in all, not ending in '-'.
-func serviceName(base string) bool {
-	if len(base) > maxLabel || len(base) < 3 || !strings.HasPrefix(base, "s-") || strings.HasSuffix(base, "-") {
-		return false
-	}
-	for i := 2; i < len(base); i++ {
-		c := base[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-// validPort mirrors DH.valid_port: decimal digits only, 1-65535 (leading
-// zeros allowed, as for HTTP today).
-func validPort(p string) bool {
-	if p == "" {
-		return false
-	}
-	for i := 0; i < len(p); i++ {
-		if p[i] < '0' || p[i] > '9' {
-			return false
-		}
-	}
-	n, err := strconv.Atoi(p)
-	return err == nil && n >= 1 && n <= 65535
-}
-
 // Target is a tunnel target that passed ParseTunnelQuery.
 type Target struct {
-	Host string // as requested: s-<name> or s-<name>.<localDomain>
+	Host string // as requested
 	Port int
 }
 
@@ -124,7 +50,7 @@ func (t Target) DialAddress(namespace string) string {
 }
 
 // ParseTunnelQuery parses the raw query string of a tunnel request
-// (/v1/tcp?<rawQuery>) and checks the target against the tunnel policy.
+// (/v1/tcp?<rawQuery>).
 //
 // The query must be exactly target=<value>: one parameter, nothing else. The
 // value is percent-decoded once ('+' stays '+', a malformed escape is
@@ -133,11 +59,7 @@ func (t Target) DialAddress(namespace string) string {
 // of letters, digits and '-' (1-63 characters each) separated by '.', and
 // port is 1 to 5 digits with no leading zero, 1-65535. Anything else is
 // ErrMalformed.
-//
-// A well-formed host must then be a DigitalHub service, s-<name> optionally
-// followed by .<LocalDomain>; whitelisted hosts are not reachable through
-// tunnels. Otherwise ErrForbidden.
-func (p Policy) ParseTunnelQuery(rawQuery string) (Target, error) {
+func ParseTunnelQuery(rawQuery string) (Target, error) {
 	value, ok := strings.CutPrefix(rawQuery, targetParam)
 	// Bound the work before decoding: each decoded byte takes at most 3.
 	if !ok || value == "" || len(value) > 3*maxTarget {
@@ -157,9 +79,6 @@ func (p Policy) ParseTunnelQuery(rawQuery string) (Target, error) {
 	n, ok := strictPort(port)
 	if !ok {
 		return Target{}, ErrMalformed
-	}
-	if !p.allowedName(host, nil) {
-		return Target{}, ErrForbidden
 	}
 	return Target{Host: host, Port: n}, nil
 }

@@ -81,8 +81,6 @@ spec:
         env:
         - name: LISTEN_PORT
           value: {{ .Values.tunnel.port | int | quote }}
-        - name: LOCAL_DOMAIN
-          value: {{ .Values.localDomain | quote }}
         - name: TARGET_NAMESPACE
           value: {{ .Values.targetNamespace | quote }}
         - name: MAX_CONNECTIONS

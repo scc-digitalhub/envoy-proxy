@@ -220,7 +220,7 @@ func TestManifests(t *testing.T) {
 		env[e.Name] = e.Value
 	}
 	wantEnv := map[string]string{
-		"LISTEN_PORT": "8082", "LOCAL_DOMAIN": "test-ns", "TARGET_NAMESPACE": "", "MAX_CONNECTIONS": "1000",
+		"LISTEN_PORT": "8082", "TARGET_NAMESPACE": "", "MAX_CONNECTIONS": "1000",
 		"PING_INTERVAL": "20s", "LOST_AFTER": "40s", "DIAL_TIMEOUT": "5s", "DRAIN_TIMEOUT": "10s", "STOP_AFTER": "30s",
 	}
 	if !reflect.DeepEqual(env, wantEnv) {

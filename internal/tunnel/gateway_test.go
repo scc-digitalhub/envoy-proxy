@@ -25,7 +25,6 @@ import (
 
 func testConfig() Config {
 	c := DefaultConfig()
-	c.LocalDomain = "test-ns"
 	c.MaxConnections = 10
 	c.PingInterval = 50 * time.Millisecond
 	c.LostAfter = 300 * time.Millisecond
@@ -157,7 +156,6 @@ func TestRefusals(t *testing.T) {
 		{"unknown subprotocol only", "target=s-echo:" + port, identityHeaders(time.Hour), []string{"dh-tcp.v2"}, 400, ""},
 		{"malformed target", "target=s-echo:022", identityHeaders(time.Hour), nil, 400, ""},
 		{"two targets", "target=s-echo:" + port + "&target=s-echo:" + port, identityHeaders(time.Hour), nil, 400, ""},
-		{"target not allowed", "target=kubeai:" + port, identityHeaders(time.Hour), nil, 403, ""},
 		{"nothing listening", "target=s-echo:" + closed, identityHeaders(time.Hour), nil, 503, "target-unreachable"},
 	}
 	for _, tt := range tests {

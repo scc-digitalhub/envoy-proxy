@@ -469,8 +469,8 @@ end
 -- (401: the auth cookie is never accepted here), no Origin (403), path
 -- /v1/tcp (404 otherwise), a GET WebSocket upgrade
 -- (400), dh-tcp.v1 offered (400), the target (400 or 403). A request that
--- passes goes on unchanged: the gateway reads the target from the URL and
--- checks it again. Messages match the gateway's.
+-- passes goes on unchanged: the gateway reads the target from the URL, parses
+-- it with the same grammar and trusts this decision on the host.
 function DH.decide_tunnel(req, cfg, action, respond)
     if not cfg.tunnel_enabled then
         return respond("503", { ["x-dh-tunnel-error"] = "disabled" }, "tunnels disabled")

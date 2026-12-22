@@ -10,15 +10,6 @@ import (
 
 const vectorsDir = "../../test/vectors"
 
-type vectorConfig struct {
-	LocalDomain      string   `json:"local_domain"`
-	WhitelistedHosts []string `json:"whitelisted_hosts"`
-}
-
-func (c vectorConfig) policy() Policy {
-	return Policy{LocalDomain: c.LocalDomain, WhitelistedHosts: c.WhitelistedHosts}
-}
-
 func readVectors(t *testing.T, name string, out any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(vectorsDir, name))
@@ -30,28 +21,11 @@ func readVectors(t *testing.T, name string, out any) {
 	}
 }
 
-// The HTTP host filter: the same vectors as the Lua tests (DH.is_allowed_host).
-func TestAllowedHostVectors(t *testing.T) {
-	var hv struct {
-		Config  vectorConfig
-		Vectors []struct {
-			Host    string
-			Allowed bool
-		}
-	}
-	readVectors(t, "hosts.json", &hv)
-	p := hv.Config.policy()
-	for _, v := range hv.Vectors {
-		if got := p.Allowed(v.Host); got != v.Allowed {
-			t.Errorf("Allowed(%q) = %v, want %v", v.Host, got, v.Allowed)
-		}
-	}
-}
-
-// Tunnel targets: the same vectors as the Lua tunnel branch.
+// Tunnel targets: the same vectors as the Lua tunnel branch. A 403 vector is
+// well formed and refused by the proxy's host policy (Lua only): here it
+// parses.
 func TestTunnelTargetVectors(t *testing.T) {
 	var tv struct {
-		Config  vectorConfig
 		Vectors []struct {
 			Query  string
 			Result string
@@ -60,9 +34,8 @@ func TestTunnelTargetVectors(t *testing.T) {
 		}
 	}
 	readVectors(t, "targets.json", &tv)
-	p := tv.Config.policy()
 	for _, v := range tv.Vectors {
-		got, err := p.ParseTunnelQuery(v.Query)
+		got, err := ParseTunnelQuery(v.Query)
 		switch v.Result {
 		case "ok":
 			if err != nil || got.Host != v.Host || got.Port != v.Port {
@@ -73,8 +46,8 @@ func TestTunnelTargetVectors(t *testing.T) {
 				t.Errorf("%q: got %+v, %v; want ErrMalformed", v.Query, got, err)
 			}
 		case "403":
-			if !errors.Is(err, ErrForbidden) {
-				t.Errorf("%q: got %+v, %v; want ErrForbidden", v.Query, got, err)
+			if err != nil {
+				t.Errorf("%q: got %v; want it parsed", v.Query, err)
 			}
 		default:
 			t.Fatalf("%q: unknown result %q", v.Query, v.Result)

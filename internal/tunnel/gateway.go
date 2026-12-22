@@ -43,7 +43,6 @@ const (
 // Gateway serves /v1/tcp and /healthz. It is an http.Handler.
 type Gateway struct {
 	cfg      Config
-	policy   hostpolicy.Policy
 	upgrader websocket.Upgrader
 	log      *slog.Logger
 	// dial connects to a target; tests replace it.
@@ -62,9 +61,8 @@ func New(cfg Config, log *slog.Logger) (*Gateway, error) {
 	}
 	dialer := &net.Dialer{Timeout: cfg.DialTimeout, KeepAlive: 30 * time.Second} // keepalive notices a dead target
 	return &Gateway{
-		cfg:    cfg,
-		dial:   dialer.DialContext,
-		policy: hostpolicy.Policy{LocalDomain: cfg.LocalDomain},
+		cfg:  cfg,
+		dial: dialer.DialContext,
 		upgrader: websocket.Upgrader{
 			Subprotocols:    []string{Subprotocol},
 			ReadBufferSize:  4096,
@@ -131,13 +129,11 @@ func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := g.policy.ParseTunnelQuery(r.URL.RawQuery)
-	switch {
-	case errors.Is(err, hostpolicy.ErrMalformed):
+	// Which hosts may be reached is the proxy's decision, made before the
+	// request gets here; the gateway checks the syntax only.
+	target, err := hostpolicy.ParseTunnelQuery(r.URL.RawQuery)
+	if err != nil {
 		refuse(w, http.StatusBadRequest, "", "malformed target")
-		return
-	case err != nil:
-		refuse(w, http.StatusForbidden, "", "target not allowed")
 		return
 	}
 

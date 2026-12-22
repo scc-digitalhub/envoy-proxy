@@ -1,8 +1,9 @@
 // Package tunnel is the tunnel gateway: the server side of the TCP tunnel
 // protocol dh-tcp.v1 (docs/tunnel-protocol.md). It runs next to Envoy in the
 // proxy pod, listens on 127.0.0.1 only, and receives only requests that
-// passed Envoy's filters (token verified, target checked, credentials
-// removed, x-dh-user and x-dh-expires set).
+// passed Envoy's filters (token verified, target authorized, credentials
+// removed, x-dh-user and x-dh-expires set), and trusts them: it checks the
+// target's syntax only.
 package tunnel
 
 import (
@@ -17,8 +18,6 @@ import (
 type Config struct {
 	// Port is the port of the 127.0.0.1 listener (LISTEN_PORT).
 	Port int
-	// LocalDomain is the namespace suffix a target may carry (LOCAL_DOMAIN).
-	LocalDomain string
 	// TargetNamespace, when set, qualifies bare target hosts before dialing
 	// (TARGET_NAMESPACE); empty: the pod's DNS resolves them.
 	TargetNamespace string
@@ -53,7 +52,7 @@ func DefaultConfig() Config {
 }
 
 // ConfigFromEnv reads the configuration; getenv is os.Getenv in production.
-// Unset variables keep their defaults; LOCAL_DOMAIN is required.
+// Unset variables keep their defaults.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	c := DefaultConfig()
 	var errs []error
@@ -78,7 +77,6 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 	intVar("LISTEN_PORT", &c.Port)
-	c.LocalDomain = getenv("LOCAL_DOMAIN")
 	c.TargetNamespace = getenv("TARGET_NAMESPACE")
 	intVar("MAX_CONNECTIONS", &c.MaxConnections)
 	durVar("PING_INTERVAL", &c.PingInterval)
@@ -97,9 +95,6 @@ func (c Config) Validate() error {
 	var errs []error
 	if c.Port < 1 || c.Port > 65535 {
 		errs = append(errs, errors.New("LISTEN_PORT must be 1-65535"))
-	}
-	if c.LocalDomain == "" {
-		errs = append(errs, errors.New("LOCAL_DOMAIN is required"))
 	}
 	if c.MaxConnections < 1 {
 		errs = append(errs, errors.New("MAX_CONNECTIONS must be at least 1"))

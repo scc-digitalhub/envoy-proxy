@@ -1,7 +1,7 @@
 {
   "_comment": [
     "Tunnel target vectors (docs/tunnel-protocol.md, Opening a tunnel), for the Lua tests (test/lua) and the Go tests (internal/hostpolicy).",
-    "query: the raw query string of GET /v1/tcp. result: ok (host and port given), 400 (malformed) or 403 (well formed, not allowed).",
+    "query: the raw query string of GET /v1/tcp. result: ok (host and port given), 400 (malformed) or 403 (well formed, not allowed: Lua only; the gateway's parser must accept it).",
     "Rule: exactly target=<value>; percent-decoded once, '+' literal, a malformed escape refused; at most 255 characters; <host>:<port>,",
     "host = labels of letters, digits and '-' (1-63 each) separated by '.', port = 1-5 digits, no leading zero, 1-65535 (else 400);",
     "then host = s-<name> (lowercase, max 63, no trailing '-') optionally .<local_domain>; whitelisted hosts are not tunnel targets (else 403)."

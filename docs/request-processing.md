@@ -154,14 +154,16 @@ On the tunnel host, `dh_pre` checks, in order:
 
 A request that passes goes on unchanged: no header is added, removed or
 rewritten. `jwt_authn` then requires a valid token, `dh_post` sets the identity
-headers, and the gateway reads the target from the URL and checks it again
-with the same rules, before it connects. The gateway's messages are the same.
+headers, and the gateway reads the target from the URL and connects to it.
+The gateway trusts the proxy's decision on which hosts may be reached: it
+checks only the target's syntax (`400 malformed target`).
 
 ### Tunnel target
 
-`DH.parse_tunnel_query` parses the raw query string by hand, with the same
-steps as the gateway (`internal/hostpolicy`); both run
-`test/vectors/targets.json`:
+`DH.parse_tunnel_query` parses the raw query string by hand. The gateway
+(`internal/hostpolicy`) parses it with the same steps 1–3, so it dials exactly
+the target `dh_pre` checked; both run `test/vectors/targets.json`. Step 4 is
+`dh_pre`'s only:
 
 1. The query is exactly `target=<value>`: one parameter, appearing once, with nothing else.
 2. `<value>` is percent-decoded once: `%XX` with two hex digits, `+` stays `+`; any other `%` is refused. At most 255 characters after decoding.
